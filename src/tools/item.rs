@@ -21,10 +21,6 @@ pub async fn run(app: &App, args: &SearchArgs) -> Result<String> {
     let all = data["items"]
         .as_array()
         .context("items response has no items")?;
-    let found = slang::search(app, Market::Items, &args.query, |query| {
-        render(all, query, args)
-    })
-    .await;
     // The note is an extra: failing to build it must not hide the search result.
     let note = slang::pet_note(app, &args.query)
         .await
@@ -32,6 +28,12 @@ pub async fn run(app: &App, args: &SearchArgs) -> Result<String> {
             tracing::warn!(error = format!("{error:#}"), "pet lookup failed");
             None
         });
+    // A pet's skins are not the pet: they are listed only when the query asks for a skin.
+    let exclude_skins = note.is_some() && !args.query.to_lowercase().contains("skin");
+    let found = slang::search(app, Market::Items, &args.query, |query| {
+        render(all, query, args, exclude_skins)
+    })
+    .await;
     match (note, found) {
         (Some(note), Ok(out)) => Ok(format!("{note}\n{out}")),
         // Only an empty search is answered by the note alone; other failures stay visible.
@@ -51,13 +53,14 @@ pub fn names(items: &Value) -> HashMap<&str, String> {
 }
 
 /// `None` when no item matches.
-fn render(items: &[Value], query: &str, args: &SearchArgs) -> Option<String> {
+fn render(items: &[Value], query: &str, args: &SearchArgs, exclude_skins: bool) -> Option<String> {
     let name = |i: &Value| strip_codes(i["name"].as_str().unwrap_or_default());
     let id = |i: &Value| i["id"].as_str().unwrap_or_default().to_string();
     let wanted = squash(query);
     let exact = |i: &Value| squash(&name(i)) == wanted || squash(&id(i)) == wanted;
     let mut found: Vec<&Value> = items
         .iter()
+        .filter(|i| !(exclude_skins && id(i).starts_with("PET_SKIN_")))
         .filter(|i| matches(&name(i), query) || matches(&id(i), query))
         .collect();
     if found.is_empty() {
