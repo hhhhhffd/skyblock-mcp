@@ -42,6 +42,21 @@ pub async fn run(app: &App, args: &SearchArgs) -> Result<String> {
     }
 }
 
+/// Whether the name starts with the query, or one of its words does. Ranks "Ender Pearl" above
+/// "Tender Wood" for "ender". `|` separates alternatives, as in `matches`.
+fn starts_word(name: &str, query: &str) -> bool {
+    query
+        .split('|')
+        .map(squash)
+        .filter(|q| !q.is_empty())
+        .any(|q| {
+            squash(name).starts_with(&q)
+                || name
+                    .split(|c: char| !c.is_alphanumeric())
+                    .any(|word| squash(word).starts_with(&q))
+        })
+}
+
 /// Item id to display name, from the items resource.
 pub fn names(items: &Value) -> HashMap<&str, String> {
     items["items"]
@@ -66,7 +81,7 @@ fn render(items: &[Value], query: &str, args: &SearchArgs, exclude_skins: bool) 
     if found.is_empty() {
         return None;
     }
-    found.sort_by_key(|i| (!exact(i), name(i)));
+    found.sort_by_key(|i| (!exact(i), !starts_word(&name(i), query), name(i)));
 
     let mut lines = vec![format!("{} match(es)", found.len())];
     let mut rows = Vec::new();
