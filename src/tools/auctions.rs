@@ -12,7 +12,7 @@ use crate::{
     cache::Cache,
     format::{check_length, finish, matches, num, paged, squash, title},
     inventory::{self, Item},
-    tools::slang,
+    tools::slang::{self, Market},
 };
 
 const TTL: Duration = Duration::from_secs(60);
@@ -79,7 +79,7 @@ pub async fn run(app: &Arc<App>, args: &AuctionArgs) -> Result<String> {
         .context("system clock is before 1970")?
         .as_millis() as u64;
     check_length("with", args.with.as_deref().unwrap_or_default())?;
-    slang::search(app, &args.query, |query| {
+    slang::search(app, Market::Auctions, &args.query, |query| {
         render(&listings, args, query, now)
     })
     .await
@@ -113,7 +113,17 @@ async fn fetch(app: Arc<App>) -> Result<Vec<Listing>> {
         }
     }
     listings.sort_by(|a, b| a.price.total_cmp(&b.price));
+    release_free_memory();
     Ok(listings)
+}
+
+/// Returns the memory of the downloaded pages to the system instead of keeping it for reuse.
+fn release_free_memory() {
+    #[cfg(target_env = "gnu")]
+    // SAFETY: malloc_trim is thread safe and only releases unused allocator memory.
+    unsafe {
+        libc::malloc_trim(0);
+    }
 }
 
 fn parse(page: &Value) -> Vec<Listing> {

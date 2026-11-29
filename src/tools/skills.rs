@@ -61,7 +61,15 @@ pub async fn run(app: &App, args: &SectionArgs) -> Result<String> {
     .await?;
     let tables = app.hypixel.skill_tables(args.force).await?;
     let member = profile.member();
-    let skills = levels(member, &tables)?;
+    // The detailed views have more to show than the skill itself, so empty skills do not stop them.
+    let no_experience = member["player_data"]["experience"]
+        .as_object()
+        .is_none_or(|experience| experience.is_empty());
+    let skills = if no_experience && !matches!(section, Section::All) {
+        Vec::new()
+    } else {
+        levels(member, &tables)?
+    };
 
     let mut lines = vec![profile.header()];
     match section {
@@ -104,6 +112,9 @@ pub fn levels(member: &Value, tables: &Value) -> Result<Vec<Skill>> {
     let experience = member["player_data"]["experience"]
         .as_object()
         .context("this profile has no skill experience data")?;
+    if experience.is_empty() {
+        bail!("no skill experience data: Skills API disabled or nothing earned");
+    }
     let known = tables["skills"]
         .as_object()
         .context("skill tables have no skills")?;

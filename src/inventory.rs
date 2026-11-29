@@ -125,13 +125,19 @@ fn item(slot: &Nbt) -> Option<Item> {
         .and_then(text)
         .and_then(|info| serde_json::from_str::<Value>(&info).ok());
     let pet_field = |name: &str| pet.as_ref()?[name].as_str().map(str::to_string);
+    let id = attr("id").and_then(text).unwrap_or_default();
+    let mut name = display
+        .and_then(|d| child(d, "Name"))
+        .and_then(text)
+        .map(|n| strip_codes(&n))
+        .unwrap_or_default();
+    // Fragged dungeon items are marked by an icon alone, which the cleanup removes.
+    if id.starts_with("STARRED_") && !name.contains('⚚') {
+        name.push_str(" (fragged)");
+    }
     Some(Item {
-        id: attr("id").and_then(text).unwrap_or_default(),
-        name: display
-            .and_then(|d| child(d, "Name"))
-            .and_then(text)
-            .map(|n| strip_codes(&n))
-            .unwrap_or_default(),
+        id,
+        name,
         count: child(slot, "Count").and_then(int).unwrap_or(1).max(0) as u32,
         rarity: lore.last().map(|l| rarity(l)).unwrap_or_default(),
         recombobulated: positive("rarity_upgrades") > 0,

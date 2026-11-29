@@ -29,8 +29,28 @@ pub struct App {
     pub forum: tools::forum::Forum,
 }
 
-#[tokio::main]
-async fn main() -> Result<()> {
+/// glibc gives busy threads separate memory arenas and rarely returns them: with the auction
+/// download this doubles the memory held. Must run before other threads start.
+fn limit_allocator_arenas() {
+    #[cfg(target_env = "gnu")]
+    // SAFETY: mallopt only changes allocator settings; no other thread exists yet.
+    if std::env::var_os("MALLOC_ARENA_MAX").is_none()
+        && unsafe { libc::mallopt(libc::M_ARENA_MAX, 2) } == 0
+    {
+        eprintln!("warning: cannot limit allocator arenas");
+    }
+}
+
+fn main() -> Result<()> {
+    limit_allocator_arenas();
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .context("cannot start the async runtime")?
+        .block_on(serve())
+}
+
+async fn serve() -> Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(
             EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info,rmcp=warn")),

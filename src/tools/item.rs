@@ -9,7 +9,7 @@ use crate::{
     App,
     args::{SearchArgs, limit},
     format::{finish, matches, num, paged, squash, strip_codes, title},
-    tools::slang,
+    tools::slang::{self, Market},
 };
 
 pub async fn run(app: &App, args: &SearchArgs) -> Result<String> {
@@ -20,7 +20,10 @@ pub async fn run(app: &App, args: &SearchArgs) -> Result<String> {
     let all = data["items"]
         .as_array()
         .context("items response has no items")?;
-    slang::search(app, &args.query, |query| render(all, query, args)).await
+    slang::search(app, Market::Items, &args.query, |query| {
+        render(all, query, args)
+    })
+    .await
 }
 
 /// Item id to display name, from the items resource.

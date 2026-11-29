@@ -86,19 +86,35 @@ pub fn matches(text: &str, query: &str) -> bool {
     query.split('|').any(|one| matches_one(text, one))
 }
 
-fn matches_one(text: &str, query: &str) -> bool {
-    let query = squash(query);
+fn matches_one(text: &str, text_query: &str) -> bool {
+    let query = squash(text_query);
     if query.is_empty() {
         return false;
     }
-    let words: Vec<String> = text
-        .split(|c: char| c.is_whitespace() || c == '_' || c == '-')
-        .map(squash)
-        .collect();
-    words
+    let words: Vec<String> = split_words(text).collect();
+    let joined = words
         .iter()
         .enumerate()
-        .any(|(i, word)| word.contains(&query) || words[i..].concat().starts_with(&query))
+        .any(|(i, word)| word.contains(&query) || words[i..].concat().starts_with(&query));
+    joined || in_words(&words, text_query)
+}
+
+/// Whether every word of a several-word query is part of a word of the text, in the same order:
+/// "necron chest" finds "Necron's Chestplate".
+fn in_words(words: &[String], query: &str) -> bool {
+    let parts: Vec<String> = split_words(query).filter(|p| !p.is_empty()).collect();
+    let mut from = 0;
+    parts.len() > 1
+        && parts.iter().all(|part| {
+            let found = words[from..].iter().position(|w| w.contains(part));
+            from += found.unwrap_or(0);
+            found.is_some()
+        })
+}
+
+fn split_words(text: &str) -> impl Iterator<Item = String> {
+    text.split(|c: char| c.is_whitespace() || c == '_' || c == '-')
+        .map(squash)
 }
 
 /// `1234567.0` -> `1.23M`.
@@ -226,6 +242,9 @@ mod tests {
         assert!(matches("Necron's Blade", "necrons blade"));
         assert!(!matches("Advanced Gardening Hoe", "edgar"));
         assert!(!matches("Zombie", "!!!"));
+        assert!(matches("Necron's Chestplate", "necron chest"));
+        assert!(matches("Necron's Chestplate", "necron chestplate"));
+        assert!(!matches("Necron's Chestplate", "chest necron"));
         assert!(matches(
             "Juju Shortbow",
             "juju shortbow|Juju Shortbow shortbow"

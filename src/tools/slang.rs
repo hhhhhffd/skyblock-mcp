@@ -4,9 +4,9 @@ use anyhow::{Result, bail};
 
 use crate::{
     App,
-    format::{check_length, squash},
-    slang::Glossary,
-    tools::wiki,
+    format::{check_length, matches, squash},
+    slang::{Glossary, distance},
+    tools::{item, wiki},
 };
 
 /// The `slang` tool: what a word or abbreviation means.
@@ -41,11 +41,63 @@ pub async fn run(app: &App, query: &str) -> Result<String> {
     Ok(lines.join("\n"))
 }
 
+/// Which name search is running, to point to the right one when it finds nothing.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Market {
+    Items,
+    Bazaar,
+    Auctions,
+}
+
+/// Where else the item is traded, and names a typo away.
+async fn hints(app: &App, market: Market, query: &str) -> Result<Vec<String>> {
+    let items = app.hypixel.items(false).await?;
+    let names = item::names(&items);
+    let bazaar = app.hypixel.bazaar(false).await?;
+    let on_bazaar = |id: &str| bazaar["products"].get(id).is_some();
+    let named = |id: &str, name: &str| matches(name, query) || matches(id, query);
+    let mut lines = Vec::new();
+    let elsewhere = match market {
+        Market::Auctions => names
+            .iter()
+            .filter(|(id, name)| on_bazaar(id) && named(id, name))
+            .map(|(_, name)| name.as_str())
+            .min()
+            .map(|name| format!("{name} is traded on the bazaar: use the bazaar tool")),
+        Market::Bazaar => names
+            .iter()
+            .filter(|(id, name)| !on_bazaar(id) && named(id, name))
+            .map(|(_, name)| name.as_str())
+            .min()
+            .map(|name| format!("{name} is not a bazaar product: use the auctions tool")),
+        Market::Items => None,
+    };
+    lines.extend(elsewhere);
+    if lines.is_empty() {
+        let wanted = squash(query);
+        let mut close: Vec<(usize, &str)> = names
+            .values()
+            .filter_map(|name| {
+                let typos = distance(&wanted, &squash(name));
+                (wanted.len() >= 4 && typos <= 2).then_some((typos, name.as_str()))
+            })
+            .collect();
+        close.sort_unstable();
+        close.dedup();
+        let close: Vec<&str> = close.iter().take(3).map(|(_, name)| *name).collect();
+        if !close.is_empty() {
+            lines.push(format!("similar item names: {}", close.join(", ")));
+        }
+    }
+    Ok(lines)
+}
+
 /// Runs a name search that understands slang. `find` returns `None` when no name matches.
 /// The glossary reading applies first, then the words as written (a real name may contain a term);
 /// the wiki is asked only when both found nothing.
 pub async fn search(
     app: &App,
+    market: Market,
     query: &str,
     find: impl Fn(&str) -> Option<String>,
 ) -> Result<String> {
@@ -73,9 +125,16 @@ pub async fn search(
     }
     let mut lines = vec![format!("nothing found for '{}'", query.trim())];
     // Known slang needs no guesses, only the news that this search has nothing under that name.
-    match glossary.expand(query) {
+    let expanded = glossary.expand(query);
+    match &expanded {
         Some(name) => lines.push(format!("it was understood as '{name}'")),
         None => lines.extend(suggestions(&glossary, query)),
+    }
+    let name = expanded.as_deref().unwrap_or(query);
+    // Hints are extras: failing to load them must not hide the answer.
+    match hints(app, market, name).await {
+        Ok(hints) => lines.extend(hints),
+        Err(error) => tracing::warn!(error = format!("{error:#}"), "search hints failed"),
     }
     bail!(lines.join("\n"))
 }

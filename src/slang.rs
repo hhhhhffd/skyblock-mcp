@@ -161,7 +161,7 @@ fn normalize(text: &str) -> String {
 }
 
 /// Edit distance where swapping two neighbouring letters counts as one edit.
-fn distance(a: &str, b: &str) -> usize {
+pub fn distance(a: &str, b: &str) -> usize {
     let a: Vec<char> = a.chars().collect();
     let b: Vec<char> = b.chars().collect();
     if a.len().abs_diff(b.len()) > MAX_TYPOS {

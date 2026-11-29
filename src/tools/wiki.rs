@@ -40,7 +40,18 @@ pub async fn page(app: &App, args: &WikiPageArgs) -> Result<String> {
     if args.title.trim().is_empty() {
         bail!("title must not be empty");
     }
-    let prop = if args.rendered { "text" } else { "wikitext" };
+    if !args.rendered {
+        let out = read_page(app, args, false).await?;
+        // Text pulled in from subpages shows only as `{{/Name}}` unless rendered.
+        if !(out.contains("{{/") || out.contains("{{:")) {
+            return Ok(out);
+        }
+    }
+    read_page(app, args, true).await
+}
+
+async fn read_page(app: &App, args: &WikiPageArgs, rendered: bool) -> Result<String> {
+    let prop = if rendered { "text" } else { "wikitext" };
     let body = api(
         app,
         &[
@@ -59,7 +70,7 @@ pub async fn page(app: &App, args: &WikiPageArgs) -> Result<String> {
     let text = body["parse"][prop]
         .as_str()
         .context("wiki response has no page text")?;
-    let text = if args.rendered {
+    let text = if rendered {
         html::to_text(text)
     } else {
         text.to_string()

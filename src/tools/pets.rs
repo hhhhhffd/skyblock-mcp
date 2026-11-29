@@ -1,6 +1,6 @@
 //! Pets: rarity (with Tier Boost), level from NEU's pet XP tables, held item and candy.
 
-use std::cmp::Reverse;
+use std::{cmp::Reverse, collections::HashMap};
 
 use anyhow::Result;
 use serde_json::Value;
@@ -10,6 +10,7 @@ use crate::{
     args::{SectionArgs, limit},
     format::{finish, matches, paged, title},
     profile::Profile,
+    tools::item::names,
 };
 
 /// Lowest first, as Hypixel orders pet rarities.
@@ -28,7 +29,14 @@ pub async fn run(app: &App, args: &SectionArgs) -> Result<String> {
     )
     .await?;
     let constants = app.neu.constants("pets.json").await?;
-    render(&profile.header(), profile.member(), &constants, args)
+    let items = app.hypixel.items(args.force).await?;
+    render(
+        &profile.header(),
+        profile.member(),
+        &constants,
+        &names(&items),
+        args,
+    )
 }
 
 struct PetRow {
@@ -44,7 +52,13 @@ struct PetRow {
     candy: u64,
 }
 
-fn render(header: &str, member: &Value, constants: &Value, args: &SectionArgs) -> Result<String> {
+fn render(
+    header: &str,
+    member: &Value,
+    constants: &Value,
+    item_names: &HashMap<&str, String>,
+    args: &SectionArgs,
+) -> Result<String> {
     let Some(pets) = member["pets_data"]["pets"].as_array() else {
         return Ok(format!(
             "{header}\npet data is not available (API disabled?)"
@@ -54,7 +68,7 @@ fn render(header: &str, member: &Value, constants: &Value, args: &SectionArgs) -
 
     let mut rows: Vec<PetRow> = pets
         .iter()
-        .map(|pet| row(pet, constants))
+        .map(|pet| row(pet, constants, item_names))
         .filter(|row| query.is_none_or(|q| matches(&row.name, q)))
         .collect();
     // Active pet first, then rarity, then level, then name.
@@ -67,7 +81,8 @@ fn render(header: &str, member: &Value, constants: &Value, args: &SectionArgs) -
         )
     });
 
-    let mut lines = vec![header.to_string(), format!("{} pet(s) match", rows.len())];
+    let found = if query.is_some() { " match" } else { "" };
+    let mut lines = vec![header.to_string(), format!("{} pet(s){found}", rows.len())];
     let rows: Vec<String> = rows.iter().map(line).collect();
     paged(
         &mut lines,
@@ -78,7 +93,7 @@ fn render(header: &str, member: &Value, constants: &Value, args: &SectionArgs) -
     Ok(finish(lines))
 }
 
-fn row(pet: &Value, constants: &Value) -> PetRow {
+fn row(pet: &Value, constants: &Value, item_names: &HashMap<&str, String>) -> PetRow {
     let pet_type = pet["type"].as_str().unwrap_or("UNKNOWN");
     let held = pet["heldItem"].as_str().filter(|h| !h.is_empty());
     let rarity = shown_rarity(pet["tier"].as_str().unwrap_or(""), held);
@@ -95,7 +110,11 @@ fn row(pet: &Value, constants: &Value) -> PetRow {
         rank,
         level,
         active: pet["active"].as_bool().unwrap_or(false),
-        held: held.map(|h| title(h.strip_prefix("PET_ITEM_").unwrap_or(h))),
+        // The item list has the game's name; the id is only a fallback.
+        held: held.map(|id| match item_names.get(id) {
+            Some(name) => name.clone(),
+            None => title(id.strip_prefix("PET_ITEM_").unwrap_or(id)),
+        }),
         candy: pet["candyUsed"].as_u64().unwrap_or(0),
     }
 }
@@ -206,10 +225,10 @@ mod tests {
             {"type": "GUARDIAN", "tier": "COMMON", "exp": 35.0, "active": true,
              "heldItem": "PET_ITEM_TIER_BOOST", "candyUsed": 2}
         ]}});
-        let out = render("Peach", &member, &constants(), &args()).unwrap();
+        let out = render("Peach", &member, &constants(), &HashMap::new(), &args()).unwrap();
         assert_eq!(
             out,
-            "Peach\n2 pet(s) match\n\
+            "Peach\n2 pet(s)\n\
              * Guardian UNCOMMON lv 2, held Tier Boost, candy 2\n\
              T-Rex COMMON lv 1, held -, candy 0"
         );

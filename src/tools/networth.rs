@@ -1,12 +1,14 @@
 //! Networth, calculated by the local `skyblock-networth` service (Go, SkyHelper-Networth-Go).
 
+use std::collections::HashMap;
+
 use anyhow::{Context, Result, anyhow, bail};
 use serde_json::{Value, json};
 
 use crate::{
     App,
     args::{SectionArgs, limit},
-    format::{finish, matches, num, paged},
+    format::{finish, matches, num, paged, strip_codes},
     profile::Profile,
 };
 
@@ -223,33 +225,65 @@ fn render_section(
         })
         .collect();
 
+    // A zero explained by a note ("not available", "no known price") is not a value.
+    let total = if category["total"].as_f64() == Some(0.0) && !notes.is_empty() && items.is_empty()
+    {
+        "unknown".to_string()
+    } else {
+        amount(&category["total"])
+    };
     let mut lines = vec![
         header.to_string(),
-        format!(
-            "{section} total {}, {} matching item(s)",
-            amount(&category["total"]),
-            items.len(),
-        ),
+        format!("{section} total {total}, {} matching item(s)", items.len()),
     ];
-    let rows: Vec<String> = items
+    let rows: Vec<String> = merge(&items)
         .iter()
         .enumerate()
-        .map(|(rank, item)| {
-            let name = item["name"].as_str().unwrap_or("?").trim();
-            let count = item["count"].as_u64().unwrap_or(1);
-            let price = amount(&item["price"]);
-            let copies = if count > 1 {
-                format!(" x{count}")
+        .map(|(rank, row)| {
+            let copies = if row.count > 1 {
+                format!(" x{}", row.count)
             } else {
                 String::new()
             };
-            format!("{}. {name}{copies} {price}", rank + 1)
+            let price = row.price.map_or_else(|| "?".to_string(), num);
+            format!("{}. {}{copies} {price}", rank + 1, row.name)
         })
         .collect();
     // Notes come first so that the size limit cannot cut them.
     lines.extend(notes.iter().cloned());
     paged(&mut lines, &rows, args.offset, limit(args.limit, 10));
     Ok(finish(lines))
+}
+
+struct Row {
+    name: String,
+    count: u64,
+    price: Option<f64>,
+}
+
+/// Joins entries of one name and unit price (stacks spread over many slots), most valuable first.
+/// Differently upgraded gear differs in price and stays apart.
+fn merge(items: &[&Value]) -> Vec<Row> {
+    let mut rows: Vec<Row> = Vec::new();
+    let mut seen: HashMap<(String, i64), usize> = HashMap::new();
+    for item in items {
+        let name = strip_codes(item["name"].as_str().unwrap_or("?"));
+        let count = item["count"].as_u64().unwrap_or(1).max(1);
+        let price = item["price"].as_f64();
+        let unit = price.map_or(-1, |p| (p / count as f64).round() as i64);
+        match seen.get(&(name.clone(), unit)) {
+            Some(&at) => {
+                rows[at].count += count;
+                rows[at].price = rows[at].price.zip(price).map(|(a, b)| a + b);
+            }
+            None => {
+                seen.insert((name.clone(), unit), rows.len());
+                rows.push(Row { name, count, price });
+            }
+        }
+    }
+    rows.sort_by(|a, b| b.price.unwrap_or(0.0).total_cmp(&a.price.unwrap_or(0.0)));
+    rows
 }
 
 /// Non-empty categories, largest total first.

@@ -17,6 +17,7 @@ dae = Daedalus
 woa = Wand of Atonement
 wom = Wand of Mending
 gyro = Gyrokinetic Wand
+goc = Gauntlet of Contagion
 overflux = Overflux Power Orb
 plasmaflux = Plasmaflux Power Orb
 manaflux, mana flux = Mana Flux Power Orb

@@ -28,7 +28,7 @@ macro_rules! section_tool {
         let mut args = $args;
         match prepare_query(&$server.app, &mut args).await {
             Ok(note) => respond($run(&$server.app, &args).await.map(|out| match note {
-                Some((asked, read)) => tools::slang::read_as(&asked, &read, &out),
+                Some(slang) => slang.explain(&out),
                 None => out,
             })),
             Err(error) => respond(Err(error)),
@@ -74,7 +74,7 @@ impl SkyblockServer {
     }
 
     #[tool(
-        description = "Equipped gear. section: armor, equipment, weapons, wardrobe (limit and offset only for the last two). query filters by item name; when it matches up to 3 items, every enchantment, gemstone and upgrade is shown (use that to price an item).",
+        description = "Equipped gear. section: armor, equipment, weapons, wardrobe (limit and offset only for the last two). query filters by item name and, without section, also searches inventory, ender chest and backpacks; when it matches up to 3 items, every enchantment, gemstone and upgrade is shown (use that to price an item).",
         annotations(read_only_hint = true)
     )]
     async fn gear(&self, Parameters(args): Parameters<SectionArgs>) -> CallToolResult {
@@ -230,12 +230,24 @@ impl ServerHandler for SkyblockServer {
     }
 }
 
-/// Rejects a query that cannot match anything and spells out slang in it. Returns what was asked
-/// and how it was read when they differ.
-async fn prepare_query(
-    app: &App,
-    args: &mut SectionArgs,
-) -> anyhow::Result<Option<(String, String)>> {
+/// A query whose slang was spelled out before the tool ran.
+struct Reading {
+    asked: String,
+    /// The filter the tool searched with.
+    filter: String,
+}
+
+impl Reading {
+    /// Tells how the words were understood, showing them as asked instead of the filter.
+    fn explain(&self, out: &str) -> String {
+        let name = self.filter.rsplit('|').next().unwrap_or(&self.filter);
+        let out = out.replace(&self.filter, &self.asked);
+        tools::slang::read_as(&self.asked, name, &out)
+    }
+}
+
+/// Rejects a query that cannot match anything and spells out slang in it.
+async fn prepare_query(app: &App, args: &mut SectionArgs) -> anyhow::Result<Option<Reading>> {
     let Some(query) = args.query().map(str::to_string) else {
         return Ok(None);
     };
@@ -246,7 +258,10 @@ async fn prepare_query(
     let glossary = Glossary::load(&app.config.data_dir).await?;
     Ok(glossary.filter(&query).map(|filter| {
         args.query = Some(filter.clone());
-        (query, filter)
+        Reading {
+            asked: query,
+            filter,
+        }
     }))
 }
 
@@ -274,6 +289,18 @@ fn respond(result: anyhow::Result<String>) -> CallToolResult {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn explains_slang_without_showing_the_filter() {
+        let reading = Reading {
+            asked: "juju".into(),
+            filter: "juju|Juju Shortbow".into(),
+        };
+        assert_eq!(
+            reading.explain("1 item matching 'juju|Juju Shortbow'"),
+            "read 'juju' as 'Juju Shortbow'\n1 item matching 'juju'"
+        );
+    }
 
     #[test]
     fn shortens_long_errors_keeping_both_ends() {

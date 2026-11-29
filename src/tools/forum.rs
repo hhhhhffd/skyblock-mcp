@@ -1,6 +1,6 @@
 //! Search and reading of the SkyBlock sections of the Hypixel forums (public guest access).
 
-use std::time::Duration;
+use std::{collections::HashSet, time::Duration};
 
 use anyhow::{Context, Result, anyhow, bail};
 use reqwest::{
@@ -250,12 +250,17 @@ fn render_search(document: &str, query: &str, page: u32, offset: usize) -> Resul
         selector(".contentRow-title a"),
         selector(".contentRow-snippet"),
     );
+    // Full text search lists every matching post: keep the first of each thread.
+    let mut threads = HashSet::new();
     let rows: Vec<String> = document
         .select(&selector("li.block-row"))
         .filter_map(|row| {
             let link = row.select(&title).next()?;
             let href = link.value().attr("href")?;
             let id = thread_id(href).ok()?;
+            if !threads.insert(id) {
+                return None;
+            }
             // Full text search finds single posts: give the link that opens the right page.
             let id = match post_id(href) {
                 Some(post) => format!("{id}/post-{post}"),

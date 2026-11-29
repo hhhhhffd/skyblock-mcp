@@ -8,5 +8,5 @@
   ("epic combat exp boost"); `rarity` (or "epic ender dragon" as the query) separates pet rarities.
   Each listing shows stars and its main upgrades. To price the owner's item, first read its upgrades
   with `gear` and a `query` naming it.
-  The index is refreshed at most once a minute; the first call takes a few seconds.
+  The index is refreshed at most once a minute; a refresh takes up to 20 seconds, so do not repeat the call.
 - item: static reference data (id, rarity, NPC sell price).

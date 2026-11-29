@@ -9,7 +9,7 @@ use crate::{
     App,
     args::{SearchArgs, limit},
     format::{finish, matches, num, paged, squash, title},
-    tools::slang,
+    tools::slang::{self, Market},
 };
 
 pub async fn run(app: &App, args: &SearchArgs) -> Result<String> {
@@ -22,7 +22,7 @@ pub async fn run(app: &App, args: &SearchArgs) -> Result<String> {
         .as_object()
         .context("bazaar response has no products")?;
     let names = super::item::names(&items);
-    slang::search(app, &args.query, |query| {
+    slang::search(app, Market::Bazaar, &args.query, |query| {
         render(products, &names, query, args)
     })
     .await

@@ -49,7 +49,9 @@ pub async fn run(app: &App, args: &SectionArgs) -> Result<String> {
     let member = profile.member();
     let query = args.query();
     let section = args.section();
-    if !matches!(section.as_deref(), Some("weapons" | "wardrobe")) {
+    let lists = matches!(section.as_deref(), Some("weapons" | "wardrobe"))
+        || (section.is_none() && query.is_some());
+    if !lists {
         args.reject("equipped gear", &["limit", "offset"])?;
     }
     let mut lines = vec![profile.header()];
@@ -75,6 +77,9 @@ pub async fn run(app: &App, args: &SectionArgs) -> Result<String> {
             push_items(&mut lines, &armor, detailed);
             lines.push("Equipment:".into());
             push_items(&mut lines, &equipment, detailed);
+            if let Some(query) = query {
+                stored(member, args, query, &mut lines)?;
+            }
         }
         Some("armor") => {
             let armor = present(
@@ -177,7 +182,12 @@ fn short(item: &Item) -> String {
 
 /// `Name [RARITY] | stars N | reforge X | Enchant 7, Enchant 5 (+2)`.
 fn describe(item: &Item) -> String {
-    let mut parts = vec![name_of(item).to_string()];
+    let mut name = name_of(item);
+    if item.stars > 0 {
+        // The count says the same as the star glyphs, master stars included.
+        name = name.split('✪').next().unwrap_or(name).trim_end();
+    }
+    let mut parts = vec![name.to_string()];
     if !item.rarity.is_empty() {
         parts.push(format!("[{}]", item.rarity));
     }
@@ -212,51 +222,37 @@ fn rarity_rank(rarity: &str) -> usize {
         .map_or(0, |i| i + 1)
 }
 
-/// Weapons from inventory, ender chest and backpacks, best rarity first.
-fn weapons(
-    member: &Value,
-    args: &SectionArgs,
-    query: Option<&str>,
-    lines: &mut Vec<String>,
-) -> Result<()> {
+/// Items of the inventory, ender chest and backpacks with their location; `None` when the
+/// inventory API hides all of them.
+fn storage(member: &Value) -> Result<Option<Vec<(String, Item)>>> {
     let inventory = &member["inventory"];
     let mut sources = vec![
-        (
-            "inventory".to_string(),
-            decode_container(&inventory["inv_contents"])?,
-        ),
+        ("inventory".to_string(), &inventory["inv_contents"]),
         (
             "ender chest".to_string(),
-            decode_container(&inventory["ender_chest_contents"])?,
+            &inventory["ender_chest_contents"],
         ),
     ];
     if let Some(backpacks) = inventory["backpack_contents"].as_object() {
         let mut keys: Vec<&String> = backpacks.keys().collect();
         keys.sort_by_key(|k| k.parse::<u32>().unwrap_or(u32::MAX));
         for key in keys {
-            sources.push((backpack_label(key), decode_container(&backpacks[key])?));
+            sources.push((backpack_label(key), &backpacks[key]));
         }
     }
-    if sources.iter().all(|(_, items)| items.is_none()) {
-        bail!("inventory API is disabled for this profile, storage is unavailable");
-    }
-
-    let mut found: Vec<(&str, &Item)> = Vec::new();
-    for (location, items) in &sources {
-        for item in items.iter().flatten() {
-            let is_weapon = item
-                .lore
-                .last()
-                .is_some_and(|line| WEAPON_WORDS.iter().any(|word| line.contains(word)));
-            if is_weapon && matches_item(item, query) {
-                found.push((location.as_str(), item));
-            }
+    let mut items = None;
+    for (location, container) in sources {
+        if let Some(found) = decode_container(container)? {
+            items
+                .get_or_insert_with(Vec::new)
+                .extend(found.into_iter().map(|item| (location.clone(), item)));
         }
     }
-    found.sort_by_key(|(_, item)| std::cmp::Reverse(rarity_rank(&item.rarity)));
+    Ok(items)
+}
 
-    lines.push(format!("{} weapon(s) in storage", found.len()));
-    let detailed = query.is_some() && found.len() <= DETAILED_MATCHES;
+fn push_stored(lines: &mut Vec<String>, found: &[(String, Item)], args: &SectionArgs) {
+    let detailed = args.query().is_some() && found.len() <= DETAILED_MATCHES;
     let rows: Vec<String> = found
         .iter()
         .map(|(location, item)| {
@@ -268,6 +264,47 @@ fn weapons(
         })
         .collect();
     paged(lines, &rows, args.offset, limit(args.limit, 10));
+}
+
+/// Stored items matching `query`, so that an item the player owns but does not wear is found.
+fn stored(member: &Value, args: &SectionArgs, query: &str, lines: &mut Vec<String>) -> Result<()> {
+    let Some(items) = storage(member)? else {
+        lines.push("Stored: not available (inventory API disabled)".into());
+        return Ok(());
+    };
+    let found: Vec<(String, Item)> = items
+        .into_iter()
+        .filter(|(_, item)| matches_item(item, Some(query)))
+        .collect();
+    lines.push(format!("Stored (not worn): {} match(es)", found.len()));
+    push_stored(lines, &found, args);
+    Ok(())
+}
+
+/// Weapons from inventory, ender chest and backpacks, best rarity first.
+fn weapons(
+    member: &Value,
+    args: &SectionArgs,
+    query: Option<&str>,
+    lines: &mut Vec<String>,
+) -> Result<()> {
+    let Some(items) = storage(member)? else {
+        bail!("inventory API is disabled for this profile, storage is unavailable");
+    };
+    let mut found: Vec<(String, Item)> = items
+        .into_iter()
+        .filter(|(_, item)| {
+            let is_weapon = item
+                .lore
+                .last()
+                .is_some_and(|line| WEAPON_WORDS.iter().any(|word| line.contains(word)));
+            is_weapon && matches_item(item, query)
+        })
+        .collect();
+    found.sort_by_key(|(_, item)| std::cmp::Reverse(rarity_rank(&item.rarity)));
+
+    lines.push(format!("{} weapon(s) in storage", found.len()));
+    push_stored(lines, &found, args);
     Ok(())
 }
 
@@ -422,7 +459,7 @@ mod tests {
         };
         assert_eq!(
             describe(&item),
-            "Heroic Hyperion ✪✪ | [LEGENDARY] | stars 2 | reforge Heroic | Sharpness 7, Ultimate Wise 5, Growth 4 (+1)"
+            "Heroic Hyperion | [LEGENDARY] | stars 2 | reforge Heroic | Sharpness 7, Ultimate Wise 5, Growth 4 (+1)"
         );
     }
 

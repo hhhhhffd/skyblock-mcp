@@ -65,7 +65,8 @@ fn render(header: &str, member: &Value, args: &SectionArgs) -> Result<String> {
 fn summary(member: &Value) -> Vec<String> {
     let kills = member["player_stats"]["kills"].as_object().map(total);
     let deaths = member["player_stats"]["deaths"].as_object().map(total);
-    let essence = member["currencies"]["essence"].as_object().map(|e| {
+    let held = member["currencies"]["essence"].as_object();
+    let essence = held.filter(|e| !e.is_empty()).map(|e| {
         e.values()
             .filter_map(|v| v["current"].as_f64())
             .sum::<f64>()
@@ -78,8 +79,10 @@ fn summary(member: &Value) -> Vec<String> {
     let milestone = member["bestiary"]["milestone"]["last_claimed_milestone"].as_f64();
 
     vec![
-        format!("essence: {} total", figure(essence)),
-        format!("kills: {} total, deaths {}", figure(kills), figure(deaths)),
+        essence.map_or("essence: no data".to_string(), |e| {
+            format!("essence: {} total", num(e))
+        }),
+        format!("kills: {}, deaths {}", figure(kills), figure(deaths)),
         format!("crimson: faction {}", faction.as_deref().unwrap_or("-")),
         format!("rift: motes {}, visits {}", figure(motes), figure(visits)),
         format!("bestiary: last milestone {}", figure(milestone)),
@@ -89,7 +92,8 @@ fn summary(member: &Value) -> Vec<String> {
 
 /// Headline and one row per essence held.
 fn essence(member: &Value) -> (String, Vec<String>) {
-    let Some(essence) = member["currencies"]["essence"].as_object() else {
+    let essence = member["currencies"]["essence"].as_object();
+    let Some(essence) = essence.filter(|e| !e.is_empty()) else {
         return (unavailable("essence").concat(), Vec::new());
     };
     let mut rows: Vec<(String, f64)> = essence
@@ -271,7 +275,7 @@ fn mob_rows(counts: &[(&str, f64)], query: Option<&str>) -> Vec<String> {
 }
 
 fn figure(value: Option<f64>) -> String {
-    value.map_or("-".to_string(), num)
+    value.map_or("no data".to_string(), num)
 }
 
 fn unavailable(section: &str) -> Vec<String> {
