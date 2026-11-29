@@ -1,7 +1,448 @@
-use anyhow::{Result, bail};
+//! Skill levels, plus the mining (Heart of the Mountain), farming and fishing sections.
 
-use crate::{App, args::SectionArgs};
+use anyhow::{Context, Result, bail};
+use serde_json::Value;
 
-pub async fn run(_app: &App, _args: &SectionArgs) -> Result<String> {
-    bail!("the skills tool is not implemented yet")
+use crate::{
+    App,
+    args::SectionArgs,
+    format::{finish, level_from_totals, num, title},
+    profile::Profile,
+};
+
+/// Cosmetic skills SkyCrypt leaves out of the average.
+const AVERAGE_EXCLUDED: [&str; 2] = ["RUNECRAFTING", "SOCIAL"];
+/// Jacob's medals from best to worst, as the claimed medal names them.
+const MEDALS: [&str; 5] = ["diamond", "platinum", "gold", "silver", "bronze"];
+/// Tokens of the Mountain granted by Heart of the Mountain levels 1..=10 (SkyCrypt constants/mining.go).
+const HOTM_TOKENS: [usize; 10] = [1, 2, 2, 2, 2, 2, 3, 2, 2, 2];
+/// Tokens granted by Core of the Mountain levels 1..=10 (SkyCrypt constants/mining.go).
+const POTM_TOKENS: [usize; 10] = [1, 0, 0, 0, 1, 0, 1, 0, 0, 2];
+
+pub struct Skill {
+    /// Hypixel skill name without the `SKILL_` prefix, e.g. `FARMING`.
+    pub name: String,
+    pub xp: f64,
+    pub level: usize,
+    /// Fraction of the way to `level + 1`; 0 at the cap.
+    pub progress: f64,
+    pub cap: usize,
+}
+
+#[derive(Clone, Copy)]
+enum Section {
+    All,
+    Mining,
+    Farming,
+    Fishing,
+}
+
+pub async fn run(app: &App, args: &SectionArgs) -> Result<String> {
+    let section = match args.section.as_deref() {
+        None => Section::All,
+        Some("mining") => Section::Mining,
+        Some("farming") => Section::Farming,
+        Some("fishing") => Section::Fishing,
+        Some(other) => bail!(
+            "unknown skills section '{other}', valid: mining, farming, fishing (omit for all skills)"
+        ),
+    };
+    let profile = Profile::load(
+        app,
+        args.player.as_deref(),
+        args.profile.as_deref(),
+        args.force,
+    )
+    .await?;
+    let tables = app.hypixel.skill_tables(args.force).await?;
+    let member = profile.member();
+    let skills = levels(member, &tables)?;
+
+    let mut lines = vec![profile.header()];
+    match section {
+        Section::All => lines.extend(summary(&skills)),
+        Section::Mining => {
+            let leveling = app.neu.constants("leveling.json").await?;
+            lines.push(describe_named(&skills, "MINING"));
+            lines.extend(mining(member, &leveling)?);
+        }
+        Section::Farming => {
+            let garden = app.hypixel.garden(profile.id(), args.force).await?;
+            let garden_table = app.neu.constants("garden.json").await?;
+            lines.push(describe_named(&skills, "FARMING"));
+            lines.extend(farming(member, &garden, &garden_table)?);
+        }
+        Section::Fishing => {
+            lines.push(describe_named(&skills, "FISHING"));
+            lines.extend(fishing(member));
+        }
+    }
+    Ok(finish(lines))
+}
+
+/// Levels of every skill in the profile, capped the way SkyCrypt caps them.
+/// `tables` is the Hypixel `/resources/skyblock/skills` response.
+pub fn levels(member: &Value, tables: &Value) -> Result<Vec<Skill>> {
+    let experience = member["player_data"]["experience"]
+        .as_object()
+        .context("this profile has no skill experience data")?;
+    experience
+        .iter()
+        .map(|(key, xp)| {
+            let name = key
+                .strip_prefix("SKILL_")
+                .with_context(|| format!("unexpected skill key {key}"))?;
+            let xp = xp
+                .as_f64()
+                .with_context(|| format!("experience of {name} is not a number"))?;
+            let thresholds = hypixel_thresholds(tables, name)?;
+            let cap = skill_cap(name, member, thresholds.len());
+            Ok(from_xp(name, xp, &thresholds, cap))
+        })
+        .collect()
+}
+
+/// Skill state for `xp` given its per-level totals and cap; also used for dungeon classes.
+pub fn from_xp(name: &str, xp: f64, thresholds: &[f64], cap: usize) -> Skill {
+    let (level, progress) = skill_level(xp, thresholds, cap);
+    Skill {
+        name: name.to_string(),
+        xp,
+        level,
+        progress,
+        cap,
+    }
+}
+
+/// Level for `xp` given total XP per level (`thresholds[i]` is the XP for level `i + 1`),
+/// never above `cap`. Returns the level and the progress toward the next one.
+pub fn skill_level(xp: f64, thresholds: &[f64], cap: usize) -> (usize, f64) {
+    let (level, progress) = level_from_totals(xp, thresholds);
+    if level >= cap {
+        (cap, 0.0)
+    } else {
+        (level, progress)
+    }
+}
+
+/// Average level over the non-cosmetic skills, progress included; `None` without skills.
+pub fn average(skills: &[Skill]) -> Option<f64> {
+    let levels: Vec<f64> = skills
+        .iter()
+        .filter(|s| !AVERAGE_EXCLUDED.contains(&s.name.as_str()))
+        .map(|s| s.level as f64 + s.progress)
+        .collect();
+    (!levels.is_empty()).then(|| levels.iter().sum::<f64>() / levels.len() as f64)
+}
+
+/// Total XP per level from the per-level XP costs stored in NEU and SkyCrypt tables.
+pub fn cumulative(costs: &Value) -> Result<Vec<f64>> {
+    let costs = costs.as_array().context("XP table is not an array")?;
+    let mut total = 0.0;
+    let mut totals = Vec::with_capacity(costs.len());
+    for cost in costs {
+        total += cost.as_f64().context("XP table entry is not a number")?;
+        totals.push(total);
+    }
+    Ok(totals)
+}
+
+/// Total XP per level from the Hypixel skill table (`totalExpRequired`).
+fn hypixel_thresholds(tables: &Value, name: &str) -> Result<Vec<f64>> {
+    let levels = tables["skills"][name]["levels"]
+        .as_array()
+        .with_context(|| format!("no level table for {name}"))?;
+    levels
+        .iter()
+        .map(|level| {
+            level["totalExpRequired"]
+                .as_f64()
+                .with_context(|| format!("bad level table entry for {name}"))
+        })
+        .collect()
+}
+
+/// Player-specific caps (Jacob's farming perk, sacrificed pet types) on top of the table maximum.
+fn skill_cap(name: &str, member: &Value, table_max: usize) -> usize {
+    let cap = match name {
+        "FARMING" => 50 + amount(&member["jacobs_contest"]["perks"]["farming_level_cap"]) as usize,
+        "TAMING" => {
+            50 + member["pets_data"]["pet_care"]["pet_types_sacrificed"]
+                .as_array()
+                .map_or(0, Vec::len)
+        }
+        _ => table_max,
+    };
+    cap.min(table_max)
+}
+
+fn summary(skills: &[Skill]) -> Vec<String> {
+    let average = match average(skills) {
+        Some(average) => {
+            format!("Skill average {average:.2} (runecrafting and social not counted)")
+        }
+        None => "Skill average: no data".to_string(),
+    };
+    std::iter::once(average)
+        .chain(skills.iter().map(describe))
+        .collect()
+}
+
+fn describe_named(skills: &[Skill], name: &str) -> String {
+    match skills.iter().find(|s| s.name == name) {
+        Some(skill) => describe(skill),
+        None => format!("{}: no skill data", title(name)),
+    }
+}
+
+/// One line per skill: level, progress to the next level or cap, and XP.
+pub fn describe(skill: &Skill) -> String {
+    let progress = if skill.level >= skill.cap {
+        format!("cap {}", skill.cap)
+    } else {
+        format!("{:.0}% to {}", skill.progress * 100.0, skill.level + 1)
+    };
+    format!(
+        "{} {} ({progress}), {} XP",
+        title(&skill.name),
+        skill.level,
+        num(skill.xp)
+    )
+}
+
+fn mining(member: &Value, leveling: &Value) -> Result<Vec<String>> {
+    let tree = &member["skill_tree"];
+    let Some(xp) = tree["experience"]["mining"].as_f64() else {
+        return Ok(vec!["Heart of the Mountain: no data".to_string()]);
+    };
+    let thresholds = cumulative(&leveling["HOTM"]).context("NEU HOTM table is unusable")?;
+    let (hotm, _) = skill_level(xp, &thresholds, thresholds.len());
+    let potm = tree["nodes"]["mining"]["core_of_the_mountain"]
+        .as_u64()
+        .unwrap_or(0) as usize;
+    let earned = tokens_earned(hotm, potm);
+    let spent = tree["tokens_spent"]["mountain"].as_u64().unwrap_or(0) as usize;
+
+    let core = &member["mining_core"];
+    let powder = |kind: &str| {
+        format!(
+            "{} ({} spent)",
+            num(amount(&core[format!("powder_{kind}")])),
+            num(amount(&core[format!("powder_spent_{kind}")]))
+        )
+    };
+    let mut lines = vec![format!(
+        "Heart of the Mountain {hotm} ({} XP), tokens {} available ({spent} spent of {earned} earned)",
+        num(xp),
+        earned.saturating_sub(spent)
+    )];
+    if let Some(ability) = tree["selected_ability"]["mining"].as_str() {
+        lines.push(format!("Pickaxe ability: {}", title(ability)));
+    }
+    lines.push(format!(
+        "Powder: mithril {}, gemstone {}, glacite {}",
+        powder("mithril"),
+        powder("gemstone"),
+        powder("glacite")
+    ));
+    let found: Vec<String> = core["crystals"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(_, crystal)| crystal["state"] == "FOUND")
+        .map(|(id, _)| title(id))
+        .collect();
+    lines.push(if found.is_empty() {
+        "Crystals found: none".to_string()
+    } else {
+        format!("Crystals found: {}", found.join(", "))
+    });
+    Ok(lines)
+}
+
+/// Tokens of the Mountain earned by Heart of the Mountain and Core of the Mountain levels.
+fn tokens_earned(hotm_level: usize, potm_level: usize) -> usize {
+    HOTM_TOKENS.iter().take(hotm_level).sum::<usize>()
+        + POTM_TOKENS.iter().take(potm_level).sum::<usize>()
+}
+
+fn farming(member: &Value, garden: &Value, garden_table: &Value) -> Result<Vec<String>> {
+    let jacob = &member["jacobs_contest"];
+    let mut counts = [0usize; MEDALS.len()];
+    for contest in jacob["contests"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .map(|(_, c)| c)
+    {
+        if let Some(index) = medal_of(contest).and_then(|m| MEDALS.iter().position(|k| *k == m)) {
+            counts[index] += 1;
+        }
+    }
+    let medals: Vec<String> = MEDALS
+        .iter()
+        .zip(counts)
+        .map(|(medal, count)| format!("{medal} {count}"))
+        .collect();
+    let inventory = &jacob["medals_inv"];
+    let mut lines = vec![
+        format!(
+            "Jacob's contests {}: {}",
+            jacob["contests"].as_object().map_or(0, |c| c.len()),
+            medals.join(", ")
+        ),
+        format!(
+            "Medals in inventory: gold {}, silver {}, bronze {}",
+            num(amount(&inventory["gold"])),
+            num(amount(&inventory["silver"])),
+            num(amount(&inventory["bronze"]))
+        ),
+    ];
+    let copper = num(amount(&member["garden_player_data"]["copper"]));
+    match garden["garden"]["garden_experience"].as_f64() {
+        Some(xp) => {
+            let thresholds =
+                cumulative(&garden_table["garden_exp"]).context("NEU garden table is unusable")?;
+            let (level, _) = skill_level(xp, &thresholds, thresholds.len());
+            lines.push(format!(
+                "Garden level {level} ({} XP), copper {copper}",
+                num(xp)
+            ));
+        }
+        None => lines.push(format!("Garden: no data (copper {copper})")),
+    }
+    Ok(lines)
+}
+
+/// The medal a Jacob's contest was won with: the claimed one, else the one its position earns.
+fn medal_of(contest: &Value) -> Option<&str> {
+    if let Some(medal) = contest["claimed_medal"].as_str() {
+        return Some(medal);
+    }
+    let position = contest["claimed_position"].as_f64()?;
+    let participants = contest["claimed_participants"].as_f64()?;
+    let within = |share: f64| position <= (participants * share).trunc();
+    Some(if within(0.02) {
+        "diamond"
+    } else if within(0.05) {
+        "platinum"
+    } else if within(0.10) {
+        "gold"
+    } else if within(0.30) {
+        "silver"
+    } else {
+        "bronze"
+    })
+}
+
+fn fishing(member: &Value) -> Vec<String> {
+    let stats = &member["player_stats"];
+    let items = &stats["items_fished"];
+    let trophy = &member["trophy_fish"];
+    let by_grade = |grade: &str| {
+        trophy
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter(|(key, _)| key.ends_with(grade))
+            .fold(0.0, |total, (_, count)| total + amount(count))
+    };
+    let sea_creatures = match stats["pets"]["milestone"]["sea_creatures_killed"].as_f64() {
+        Some(kills) => format!("Sea creatures killed {}", num(kills)),
+        None => "Sea creatures killed: no data".to_string(),
+    };
+    vec![
+        format!(
+            "Items fished {}: treasure {}, large treasure {}, trophy {}",
+            num(amount(&items["total"])),
+            num(amount(&items["treasure"])),
+            num(amount(&items["large_treasure"])),
+            num(amount(&items["trophy_fish"]))
+        ),
+        sea_creatures,
+        format!(
+            "Trophy fish caught {}: bronze {}, silver {}, gold {}, diamond {}",
+            num(amount(&trophy["total_caught"])),
+            num(by_grade("_bronze")),
+            num(by_grade("_silver")),
+            num(by_grade("_gold")),
+            num(by_grade("_diamond"))
+        ),
+    ]
+}
+
+/// Numeric field as a float; absent counters count as zero in the API.
+fn amount(value: &Value) -> f64 {
+    value.as_f64().unwrap_or(0.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn caps_levels_and_averages() {
+        let thresholds = [50.0, 175.0, 375.0];
+        assert_eq!(skill_level(275.0, &thresholds, 10), (2, 0.5));
+        assert_eq!(skill_level(9999.0, &thresholds, 2), (2, 0.0));
+
+        let skills = vec![
+            Skill {
+                name: "FARMING".into(),
+                xp: 0.0,
+                level: 2,
+                progress: 0.5,
+                cap: 60,
+            },
+            Skill {
+                name: "RUNECRAFTING".into(),
+                xp: 0.0,
+                level: 25,
+                progress: 0.0,
+                cap: 25,
+            },
+        ];
+        assert_eq!(average(&skills), Some(2.5));
+        assert_eq!(average(&skills[1..]), None);
+    }
+
+    #[test]
+    fn builds_levels_from_hypixel_table() {
+        let tables = json!({"skills": {
+            "MINING": {"levels": [{"totalExpRequired": 50}, {"totalExpRequired": 175}, {"totalExpRequired": 375}]},
+        }});
+        let member = json!({"player_data": {"experience": {"SKILL_MINING": 275}}});
+        let skills = levels(&member, &tables).unwrap();
+        assert_eq!(describe(&skills[0]), "Mining 2 (50% to 3), 275 XP");
+    }
+
+    #[test]
+    fn applies_player_caps_within_table_maximum() {
+        let member = json!({
+            "jacobs_contest": {"perks": {"farming_level_cap": 1}},
+            "pets_data": {"pet_care": {"pet_types_sacrificed": ["SLUG", "BAL"]}},
+        });
+        assert_eq!(skill_cap("FARMING", &member, 60), 51);
+        assert_eq!(skill_cap("TAMING", &member, 60), 52);
+        assert_eq!(skill_cap("TAMING", &member, 50), 50);
+        assert_eq!(skill_cap("MINING", &member, 60), 60);
+    }
+
+    #[test]
+    fn derives_medals_from_position() {
+        let contest = json!({"claimed_position": 9, "claimed_participants": 100});
+        assert_eq!(medal_of(&contest), Some("gold"));
+        assert_eq!(
+            medal_of(&json!({"claimed_medal": "silver"})),
+            Some("silver")
+        );
+        assert_eq!(medal_of(&json!({})), None);
+    }
+
+    #[test]
+    fn accumulates_per_level_costs() {
+        let totals = cumulative(&json!([50, 75, 110])).unwrap();
+        assert_eq!(totals, vec![50.0, 125.0, 235.0]);
+    }
 }
