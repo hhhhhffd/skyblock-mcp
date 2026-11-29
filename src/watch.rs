@@ -545,12 +545,16 @@ fn forge_update(watch: &mut Watch, all: bool, processes: &[Process], now: i64) -
         if let Some(reason) = processes.iter().find_map(|p| p.ready.as_ref().err()) {
             bail!("forge durations unknown, cannot tell if all are ready: {reason}");
         }
-        let set = format!(
-            "all:{}",
-            processes.iter().map(key).collect::<Vec<_>>().join(",")
-        );
-        let fired = if total > 0 && ready_count == total && !watch.seen.contains(&set) {
-            remember(&mut watch.seen, set, &HashSet::new());
+        // Fires once the whole set is ready, and only if a process is in it that no earlier firing
+        // covered: processes collected since then must not make it fire again.
+        let fresh = processes.iter().any(|p| !watch.seen.contains(&key(p)));
+        let fired = if total > 0 && ready_count == total && fresh {
+            for process in processes {
+                let known = key(process);
+                if !watch.seen.contains(&known) {
+                    remember(&mut watch.seen, known, &HashSet::new());
+                }
+            }
             vec![format!("all {total} forge processes are ready")]
         } else {
             Vec::new()
@@ -572,7 +576,8 @@ fn forge_update(watch: &mut Watch, all: bool, processes: &[Process], now: i64) -
     Ok(Checked { fired, summary })
 }
 
-/// Fires for each occurrence starting between `LATE` seconds ago and `minutes_before` from now.
+/// Fires for the next occurrence starting between `LATE` seconds ago and `minutes_before` from now.
+/// At most one occurrence fires per check, so a long lead does not announce many at once.
 fn check_event(watch: &mut Watch, name: &str, minutes_before: i64, now: i64) -> Checked {
     let before = minutes_before * 60;
     let mut fired = Vec::new();
@@ -595,6 +600,7 @@ fn check_event(watch: &mut Watch, name: &str, minutes_before: i64, now: i64) -> 
                 } else {
                     format!("{name} started at {}", utc(occurrence.start))
                 });
+                break;
             }
         }
         from = occurrence.end.max(occurrence.start + 1);
@@ -893,6 +899,21 @@ mod tests {
     }
 
     #[test]
+    fn a_long_lead_announces_one_occurrence_per_check() {
+        let mut watch = event_watch(true);
+        let start = calendar::next_occurrence("Dark Auction", NOW)
+            .unwrap()
+            .start;
+        let first = check_event(&mut watch, "Dark Auction", 1440, start - 60);
+        assert_eq!(first.fired.len(), 1, "{:?}", first.fired);
+        assert!(first.fired[0].starts_with("Dark Auction starts in"));
+        // The next occurrence is announced by the next check, not by this one.
+        let second = check_event(&mut watch, "Dark Auction", 1440, start - 60 + 3600);
+        assert_eq!(second.fired.len(), 1);
+        assert_eq!(watch.seen.len(), 2);
+    }
+
+    #[test]
     fn yearly_event_repeats_in_the_next_year() {
         let mut watch = event_watch(true);
         let first = calendar::next_occurrence("Spooky Festival", NOW).unwrap();
@@ -920,6 +941,36 @@ mod tests {
         let later = [process(1, 0, Ok(100)), process(2, 50, Ok(300))];
         assert_eq!(
             forge_update(&mut watch, false, &later, 400)
+                .unwrap()
+                .fired
+                .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn all_forge_does_not_fire_again_as_processes_are_collected() {
+        let mut watch = event_watch(true);
+        let ready = [process(1, 0, Ok(100)), process(2, 50, Ok(150))];
+        assert_eq!(
+            forge_update(&mut watch, true, &ready, 200)
+                .unwrap()
+                .fired
+                .len(),
+            1
+        );
+        // The first process is collected: the rest is ready, but nothing new became ready.
+        let rest = [process(2, 50, Ok(150))];
+        assert!(
+            forge_update(&mut watch, true, &rest, 300)
+                .unwrap()
+                .fired
+                .is_empty()
+        );
+        // A new process that becomes ready is a new set and fires.
+        let newer = [process(2, 50, Ok(150)), process(3, 250, Ok(260))];
+        assert_eq!(
+            forge_update(&mut watch, true, &newer, 300)
                 .unwrap()
                 .fired
                 .len(),

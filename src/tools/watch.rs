@@ -284,10 +284,20 @@ fn event_target(args: &WatchArgs, now: i64) -> Result<Target> {
             calendar::event_names().collect::<Vec<_>>().join(", ")
         );
     };
+    check_lead(occurrence.name, minutes_before)?;
     Ok(Target::Event {
         name: occurrence.name.to_string(),
         minutes_before,
     })
+}
+
+/// An hourly event's occurrences are an hour apart, so a lead of an hour or more would cover several
+/// of them at once.
+fn check_lead(name: &str, minutes_before: i64) -> Result<()> {
+    if calendar::is_hourly(name) && minutes_before >= 60 {
+        bail!("{name} starts every hour: minutes_before must be below 60");
+    }
+    Ok(())
 }
 
 async fn sales_target(app: &Arc<App>, args: &WatchArgs) -> Result<Target> {
@@ -326,4 +336,16 @@ fn list(app: &Arc<App>, now: i64) -> Result<String> {
         })
         .collect();
     Ok(finish(lines))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::check_lead;
+
+    #[test]
+    fn hourly_events_take_a_lead_below_an_hour() {
+        assert!(check_lead("Dark Auction", 59).is_ok());
+        assert!(check_lead("Dark Auction", 60).is_err());
+        assert!(check_lead("Spooky Festival", 1440).is_ok());
+    }
 }

@@ -192,6 +192,13 @@ pub fn next_occurrence(name: &str, now: i64) -> Option<Occurrence> {
     upcoming(event, now).into_iter().next()
 }
 
+/// Whether the event starts every hour.
+pub fn is_hourly(name: &str) -> bool {
+    EVENTS
+        .iter()
+        .any(|event| event.name == name && matches!(event.schedule, Schedule::Hourly { .. }))
+}
+
 pub fn event_names() -> impl Iterator<Item = &'static str> {
     EVENTS.iter().map(|event| event.name)
 }
