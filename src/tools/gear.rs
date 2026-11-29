@@ -232,14 +232,14 @@ fn wardrobe(member: &Value, query: &str, lines: &mut Vec<String>) -> Result<()> 
             }
         }
         let mut equipment = Vec::new();
-        if let Some(set) = slot["equipment_set_id"].as_u64() {
-            if let Some(pieces) = loadout["equipment"][set.to_string()].as_object() {
-                for (slot_name, value) in pieces {
-                    if slot_name.starts_with("EQUIPMENT_SLOT_") {
-                        if let Some(item) = first_item(value)? {
-                            equipment.push(short(&item));
-                        }
-                    }
+        if let Some(set) = slot["equipment_set_id"].as_u64()
+            && let Some(pieces) = loadout["equipment"][set.to_string()].as_object()
+        {
+            for (slot_name, value) in pieces {
+                if slot_name.starts_with("EQUIPMENT_SLOT_")
+                    && let Some(item) = first_item(value)?
+                {
+                    equipment.push(short(&item));
                 }
             }
         }

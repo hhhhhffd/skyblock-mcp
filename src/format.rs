@@ -53,18 +53,18 @@ fn trim(value: f64, decimals: usize) -> String {
     }
 }
 
-/// Removes Minecraft `§x` color codes.
+/// Removes Minecraft `§x` color codes and Hypixel's icon glyphs (private use area).
 pub fn strip_codes(text: &str) -> String {
     let mut chars = text.chars();
     let mut out = String::with_capacity(text.len());
     while let Some(c) = chars.next() {
         if c == '§' {
             chars.next();
-        } else {
+        } else if !('\u{E000}'..='\u{F8FF}').contains(&c) {
             out.push(c);
         }
     }
-    out
+    out.trim().to_string()
 }
 
 /// `ENCHANTED_DIAMOND` -> `Enchanted Diamond`.
@@ -110,6 +110,14 @@ mod tests {
         assert_eq!(num(999_999.0), "1M");
         assert_eq!(num(3_242_916_222.0), "3.24B");
         assert_eq!(num(-2_000_000.0), "-2M");
+    }
+
+    #[test]
+    fn strips_codes_and_icons() {
+        assert_eq!(
+            strip_codes("\u{E068} §6Auto Recombobulator"),
+            "Auto Recombobulator"
+        );
     }
 
     #[test]

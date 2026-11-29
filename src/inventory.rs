@@ -39,7 +39,6 @@ pub struct Item {
     pub reforge: Option<String>,
     /// Dungeon / upgrade stars.
     pub stars: u32,
-    pub hot_potato_count: u32,
     /// Sorted by level, highest first.
     pub enchantments: Vec<(String, i32)>,
     /// Lore lines without color codes.
@@ -102,7 +101,6 @@ fn item(slot: &Nbt) -> Option<Item> {
         recombobulated: positive("rarity_upgrades") > 0,
         reforge: attr("modifier").and_then(text),
         stars: positive("upgrade_level").max(positive("dungeon_item_level")),
-        hot_potato_count: positive("hot_potato_count"),
         enchantments,
         lore,
     })
