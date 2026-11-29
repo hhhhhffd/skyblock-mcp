@@ -272,7 +272,18 @@ fn toolkit_entries(
             let Some(data) = container["data"].as_str() else {
                 continue;
             };
-            let item = decode_tool(data)?;
+            // One odd slot must not hide the rest of the storage.
+            let item = match decode_tool(data) {
+                Ok(item) => item,
+                Err(error) => {
+                    tracing::warn!(
+                        error = format!("{error:#}"),
+                        location,
+                        "toolkit slot skipped"
+                    );
+                    continue;
+                }
+            };
             entries.push(Entry {
                 location: location.to_string(),
                 name: names

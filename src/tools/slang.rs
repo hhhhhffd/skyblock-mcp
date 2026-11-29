@@ -2,7 +2,12 @@
 
 use anyhow::{Result, bail};
 
-use crate::{App, format::squash, slang::Glossary, tools::wiki};
+use crate::{
+    App,
+    format::{check_length, squash},
+    slang::Glossary,
+    tools::wiki,
+};
 
 /// The `slang` tool: what a word or abbreviation means.
 pub async fn run(app: &App, query: &str) -> Result<String> {
@@ -10,6 +15,7 @@ pub async fn run(app: &App, query: &str) -> Result<String> {
     if squash(query).is_empty() {
         bail!("query must not be empty");
     }
+    check_length("query", query)?;
     let glossary = Glossary::load(&app.config.data_dir).await?;
     if let Some(entry) = glossary.find(query) {
         return Ok(format!("'{query}' = {} (glossary)", entry.meaning));
@@ -36,19 +42,22 @@ pub async fn run(app: &App, query: &str) -> Result<String> {
 }
 
 /// Runs a name search that understands slang. `find` returns `None` when no name matches.
-/// The glossary applies first; the wiki is asked only when the search found nothing.
+/// The glossary reading applies first, then the words as written (a real name may contain a term);
+/// the wiki is asked only when both found nothing.
 pub async fn search(
     app: &App,
     query: &str,
     find: impl Fn(&str) -> Option<String>,
 ) -> Result<String> {
+    check_length("query", query)?;
     let glossary = Glossary::load(&app.config.data_dir).await?;
-    let expanded = glossary.expand(query);
-    if let Some(out) = find(expanded.as_deref().unwrap_or(query)) {
-        return Ok(match &expanded {
-            Some(name) => read_as(query, name, &out),
-            None => out,
-        });
+    if let Some(name) = glossary.expand(query)
+        && let Some(out) = find(&name)
+    {
+        return Ok(read_as(query, &name, &out));
+    }
+    if let Some(out) = find(query) {
+        return Ok(out);
     }
     // A failed wiki lookup must not replace the plain "nothing found" answer.
     match wiki::redirect(app, query).await {
@@ -62,11 +71,12 @@ pub async fn search(
         Ok(None) => {}
         Err(error) => tracing::warn!(error = format!("{error:#}"), "slang lookup failed"),
     }
-    let mut lines = vec![format!(
-        "nothing matches '{}'",
-        expanded.as_deref().unwrap_or(query)
-    )];
-    lines.extend(suggestions(&glossary, query));
+    let mut lines = vec![format!("nothing found for '{}'", query.trim())];
+    // Known slang needs no guesses, only the news that this search has nothing under that name.
+    match glossary.expand(query) {
+        Some(name) => lines.push(format!("it was understood as '{name}'")),
+        None => lines.extend(suggestions(&glossary, query)),
+    }
     bail!(lines.join("\n"))
 }
 

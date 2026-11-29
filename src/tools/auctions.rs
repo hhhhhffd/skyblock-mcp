@@ -10,7 +10,7 @@ use crate::{
     App,
     args::{AuctionArgs, limit},
     cache::Cache,
-    format::{finish, matches, num, paged, squash, title},
+    format::{check_length, finish, matches, num, paged, squash, title},
     inventory::{self, Item},
     tools::slang,
 };
@@ -78,6 +78,7 @@ pub async fn run(app: &Arc<App>, args: &AuctionArgs) -> Result<String> {
         .duration_since(std::time::UNIX_EPOCH)
         .context("system clock is before 1970")?
         .as_millis() as u64;
+    check_length("with", args.with.as_deref().unwrap_or_default())?;
     slang::search(app, &args.query, |query| {
         render(&listings, args, query, now)
     })
@@ -223,10 +224,15 @@ fn render(listings: &[Listing], args: &AuctionArgs, query: &str, now: u64) -> Op
     // A rarity in front of the name ("epic ender dragon") is a filter, not part of the name.
     if items.is_empty() {
         let (found, name) = split_rarity(query)?;
-        if rarity.is_some() {
-            return None;
-        }
         items = named(listings, name, now);
+        if let Some(asked) = &rarity
+            && squash(asked) != squash(found)
+            && !items.is_empty()
+        {
+            return Some(format!(
+                "the query says {found} but rarity is {asked}: pass only one of them"
+            ));
+        }
         rarity = Some(found.to_string());
     }
     if items.is_empty() {
@@ -420,6 +426,13 @@ mod tests {
             "{out}"
         );
         assert!(satisfies("Ultimate Wise 5", "wise 5"));
+        query.with = None;
+        query.rarity = Some("epic".into());
+        let out = render(&listings, &query, "epic ender dragon", 0).unwrap();
+        assert!(out.starts_with("1 BIN match(es)"), "{out}");
+        query.rarity = Some("rare".into());
+        let out = render(&listings, &query, "epic ender dragon", 0).unwrap();
+        assert!(out.contains("pass only one"), "{out}");
         let pet = Item {
             lore: vec!["Held Item: Combat Exp Boost".into()],
             held_item: Some("PET_ITEM_COMBAT_SKILL_BOOST_EPIC".into()),

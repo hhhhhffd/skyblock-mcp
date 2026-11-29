@@ -101,7 +101,8 @@ async fn run_search(app: &App, args: &ForumSearchArgs, query: &str, page: u32) -
         body(send(app.http.get(url)).await?).await?
     };
     // An error here keeps the refusal out of the cache, where it would read as "no results".
-    if document.contains("You must wait at least") {
+    // Result rows may quote that sentence, a refusal has none.
+    if document.contains("You must wait at least") && !document.contains("contentRow-title") {
         bail!("the forum is limiting searches, try again in a minute");
     }
     Ok(document)
@@ -195,9 +196,11 @@ fn thread_id(input: &str) -> Result<u64> {
 
 /// The post a link such as `.../post-42` points to.
 fn post_id(input: &str) -> Option<u64> {
-    let (_, rest) = input.split_once("post-")?;
-    let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
-    digits.parse().ok()
+    // A whole segment only: thread titles in links may contain "post-1" ("compost-1-guide").
+    input
+        .split(['/', '#', '?'])
+        .skip(1)
+        .find_map(|segment| segment.strip_prefix("post-")?.parse().ok())
 }
 
 /// The number of the page shown and of the last page. The site answers a page past the end with
@@ -369,6 +372,8 @@ mod tests {
         );
         assert!(thread_id("https://example.com/x").is_err());
         assert_eq!(post_id("6161002/post-42"), Some(42));
+        assert_eq!(post_id("/threads/compost-1-guide.123/"), None);
+        assert_eq!(post_id("/threads/post-2024-update.5/"), None);
         assert_eq!(thread_id("6161002/post-42").ok(), Some(6161002));
     }
 

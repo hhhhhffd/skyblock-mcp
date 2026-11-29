@@ -13,6 +13,7 @@ import (
 	"os"
 	"runtime/debug"
 	"sort"
+	"sync/atomic"
 	"time"
 
 	skycrypttypes "github.com/SkyCryptWebsite/SkyCrypt-Types"
@@ -64,6 +65,9 @@ type response struct {
 	// Seconds since the prices were downloaded.
 	PricesAge int64 `json:"pricesAgeSeconds"`
 }
+
+// Set while a fresh fetch runs: against a failing source they would otherwise queue up without end.
+var refreshing atomic.Bool
 
 func main() {
 	addr := os.Getenv("NETWORTH_ADDR")
@@ -157,8 +161,9 @@ func loadReference(force bool) (time.Duration, error) {
 	if _, err := networth.GetItems(true, 0, 0); err != nil {
 		return 0, err
 	}
-	if force || priceAge(prices) > maxPriceAge {
+	if (force || priceAge(prices) > maxPriceAge) && refreshing.CompareAndSwap(false, true) {
 		fresh, ok := within(refreshWait, func() (map[string]float64, error) {
+			defer refreshing.Store(false)
 			if force {
 				if _, err := networth.GetItems(false, 0, 0); err != nil {
 					return nil, err

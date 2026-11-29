@@ -242,10 +242,11 @@ async fn prepare_query(
     if format::squash(&query).is_empty() {
         anyhow::bail!("query needs at least one letter or digit");
     }
+    format::check_length("query", &query)?;
     let glossary = Glossary::load(&app.config.data_dir).await?;
-    Ok(glossary.expand(&query).map(|expanded| {
-        args.query = Some(expanded.clone());
-        (query, expanded)
+    Ok(glossary.filter(&query).map(|filter| {
+        args.query = Some(filter.clone());
+        (query, filter)
     }))
 }
 

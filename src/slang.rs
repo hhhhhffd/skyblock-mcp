@@ -84,6 +84,18 @@ impl Glossary {
         changed.then(|| out.join(" "))
     }
 
+    /// A list filter that finds both the words as written and their slang reading, so that real
+    /// names containing a term ("Overflux Capacitor") stay findable. `None` without slang.
+    /// A query of one or two letters ("sa") only ever means the slang.
+    pub fn filter(&self, query: &str) -> Option<String> {
+        let expanded = self.expand(query)?;
+        Some(if query.trim().chars().count() <= 2 {
+            expanded
+        } else {
+            format!("{}|{expanded}", query.trim())
+        })
+    }
+
     /// Known terms a typo or two away from `word`, closest first.
     pub fn similar(&self, word: &str) -> Vec<&Entry> {
         let word = normalize(word);
@@ -191,6 +203,17 @@ mod tests {
         // Concepts are explained, not substituted.
         assert_eq!(glossary.expand("mp"), None);
         assert!(!glossary.find("MP").unwrap().item);
+    }
+
+    #[test]
+    fn filters_keep_the_written_words() {
+        let glossary = Glossary::parse("");
+        assert_eq!(
+            glossary.filter("Overflux Capacitor").as_deref(),
+            Some("Overflux Capacitor|Overflux Power Orb capacitor")
+        );
+        assert_eq!(glossary.filter("sa").as_deref(), Some("Shadow Assassin"));
+        assert_eq!(glossary.filter("diamond"), None);
     }
 
     #[test]

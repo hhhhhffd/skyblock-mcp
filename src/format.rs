@@ -60,6 +60,17 @@ pub fn paged(lines: &mut Vec<String>, rows: &[String], offset: usize, count: usi
     }
 }
 
+/// Longest search text accepted, so that answers echoing it stay small.
+pub const MAX_QUERY_CHARS: usize = 100;
+
+/// Errors on a search text too long to be a name.
+pub fn check_length(what: &str, text: &str) -> anyhow::Result<()> {
+    if text.chars().count() > MAX_QUERY_CHARS {
+        anyhow::bail!("{what} is too long, at most {MAX_QUERY_CHARS} characters");
+    }
+    Ok(())
+}
+
 /// Lowercase letters and digits only, so "cave spider", "CAVE_SPIDER" and "Cavespider" compare equal.
 pub fn squash(text: &str) -> String {
     text.chars()
@@ -70,8 +81,12 @@ pub fn squash(text: &str) -> String {
 
 /// Whether `text` contains `query`, ignoring case, spaces and punctuation. A match spanning
 /// several words must start at a word, so that "edgar" does not find "Advanced Gardening Hoe".
-/// A query without letters or digits matches nothing.
+/// `a|b` matches either. A query without letters or digits matches nothing.
 pub fn matches(text: &str, query: &str) -> bool {
+    query.split('|').any(|one| matches_one(text, one))
+}
+
+fn matches_one(text: &str, query: &str) -> bool {
     let query = squash(query);
     if query.is_empty() {
         return false;
@@ -211,6 +226,10 @@ mod tests {
         assert!(matches("Necron's Blade", "necrons blade"));
         assert!(!matches("Advanced Gardening Hoe", "edgar"));
         assert!(!matches("Zombie", "!!!"));
+        assert!(matches(
+            "Juju Shortbow",
+            "juju shortbow|Juju Shortbow shortbow"
+        ));
         assert_eq!(
             strip_codes("%%aqua%%Warding Diamathame"),
             "Warding Diamathame"
