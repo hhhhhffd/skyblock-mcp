@@ -1,7 +1,349 @@
+//! Stored items grouped by name across containers, and sack counts.
+
+use std::collections::BTreeMap;
+
 use anyhow::{Result, bail};
+use serde_json::Value;
 
-use crate::{App, args::SectionArgs};
+use crate::{
+    App,
+    args::{SectionArgs, limit},
+    format::{finish, num, title},
+    inventory::{Item, decode_container},
+    profile::Profile,
+};
 
-pub async fn run(_app: &App, _args: &SectionArgs) -> Result<String> {
-    bail!("the inventory tool is not implemented yet")
+const GROUPS: [&str; 8] = [
+    "inventory",
+    "enderchest",
+    "backpacks",
+    "vault",
+    "sacks",
+    "potions",
+    "fishing",
+    "quiver",
+];
+const DEFAULT_LIMIT: usize = 15;
+const LOCATIONS_SHOWN: usize = 4;
+
+pub async fn run(app: &App, args: &SectionArgs) -> Result<String> {
+    let profile = Profile::load(
+        app,
+        args.player.as_deref(),
+        args.profile.as_deref(),
+        args.force,
+    )
+    .await?;
+    let storage = Storage::read(profile.member())?;
+    let query = args
+        .query
+        .as_deref()
+        .unwrap_or_default()
+        .trim()
+        .to_lowercase();
+    let mut lines = vec![profile.header()];
+    match args.section.as_deref().map(|s| s.trim().to_lowercase()) {
+        Some(section) => {
+            let Some(group) = GROUPS.iter().copied().find(|g| *g == section) else {
+                bail!(
+                    "unknown inventory section '{section}', use one of: {}",
+                    GROUPS.join(", ")
+                );
+            };
+            let containers: Vec<&Container> = storage
+                .containers
+                .iter()
+                .filter(|c| c.group == group)
+                .collect();
+            if containers.iter().all(|c| c.entries.is_none()) {
+                lines.push(format!(
+                    "{group} is not available (inventory API disabled or never opened)"
+                ));
+            } else {
+                let entries = entries_of(containers.into_iter());
+                list(&mut lines, entries, &format!("in {group}"), &query, args);
+            }
+        }
+        None if query.is_empty() => lines.extend(summary(&storage)),
+        None => {
+            let entries = entries_of(storage.containers.iter());
+            list(&mut lines, entries, "in all storage", &query, args);
+        }
+    }
+    Ok(finish(lines))
+}
+
+/// One storage location: a single container, or the sack counts.
+struct Container {
+    group: &'static str,
+    label: String,
+    /// `None` when the container is absent (never used, or the inventory API is disabled).
+    entries: Option<Vec<Entry>>,
+}
+
+#[derive(Clone)]
+struct Entry {
+    location: String,
+    id: String,
+    name: String,
+    count: u64,
+}
+
+struct Storage {
+    containers: Vec<Container>,
+}
+
+impl Storage {
+    fn read(member: &Value) -> Result<Self> {
+        let inventory = &member["inventory"];
+        let bags = &inventory["bag_contents"];
+        let mut containers = Vec::new();
+        let single = [
+            ("inventory", "inventory", &inventory["inv_contents"]),
+            (
+                "enderchest",
+                "ender chest",
+                &inventory["ender_chest_contents"],
+            ),
+            ("vault", "vault", &inventory["personal_vault_contents"]),
+            ("potions", "potion bag", &bags["potion_bag"]),
+            ("quiver", "quiver", &bags["quiver"]),
+            ("fishing", "fishing bag", &bags["fishing_bag"]),
+        ];
+        for (group, label, value) in single {
+            containers.push(Container {
+                group,
+                label: label.to_string(),
+                entries: decode_entries(label, value)?,
+            });
+        }
+        match inventory["backpack_contents"].as_object() {
+            Some(backpacks) => {
+                let mut keys: Vec<&String> = backpacks.keys().collect();
+                keys.sort_by_key(|k| k.parse::<u32>().unwrap_or(u32::MAX));
+                for key in keys {
+                    let label = format!("backpack {key}");
+                    containers.push(Container {
+                        group: "backpacks",
+                        entries: decode_entries(&label, &backpacks[key])?,
+                        label,
+                    });
+                }
+            }
+            None => containers.push(Container {
+                group: "backpacks",
+                label: "backpacks".into(),
+                entries: None,
+            }),
+        }
+        containers.push(Container {
+            group: "sacks",
+            label: "sacks".into(),
+            entries: sack_entries(&inventory["sacks_counts"]),
+        });
+        if containers.iter().all(|c| c.entries.is_none()) {
+            bail!("inventory API is disabled for this profile, stored items are unavailable");
+        }
+        Ok(Self { containers })
+    }
+}
+
+fn decode_entries(location: &str, container: &Value) -> Result<Option<Vec<Entry>>> {
+    Ok(decode_container(container)?.map(|items| {
+        items
+            .into_iter()
+            .map(|item| Entry {
+                location: location.to_string(),
+                name: display_name(&item),
+                id: item.id,
+                count: u64::from(item.count),
+            })
+            .collect()
+    }))
+}
+
+/// Sack counts keyed by item id; sacks holding none are skipped.
+fn sack_entries(counts: &Value) -> Option<Vec<Entry>> {
+    let counts = counts.as_object()?;
+    Some(
+        counts
+            .iter()
+            .filter_map(|(id, count)| {
+                let count = count.as_u64().filter(|&c| c > 0)?;
+                Some(Entry {
+                    location: "sacks".into(),
+                    name: title(id),
+                    id: id.clone(),
+                    count,
+                })
+            })
+            .collect(),
+    )
+}
+
+fn display_name(item: &Item) -> String {
+    let name = item.name.trim();
+    if name.is_empty() {
+        item.id.clone()
+    } else {
+        name.to_string()
+    }
+}
+
+fn entries_of<'a>(containers: impl Iterator<Item = &'a Container>) -> Vec<Entry> {
+    containers
+        .flat_map(|c| c.entries.iter().flatten().cloned())
+        .collect()
+}
+
+/// Per-container counts, used when no section and no query is given.
+fn summary(storage: &Storage) -> Vec<String> {
+    storage
+        .containers
+        .iter()
+        .map(|c| match &c.entries {
+            Some(entries) => {
+                let items: u64 = entries.iter().map(|e| e.count).sum();
+                let unit = if c.group == "sacks" {
+                    "types"
+                } else {
+                    "stacks"
+                };
+                format!(
+                    "{}: {} {unit}, {} items",
+                    c.label,
+                    entries.len(),
+                    num(items as f64)
+                )
+            }
+            None => format!("{}: not available", c.label),
+        })
+        .collect()
+}
+
+/// Identical items (same id and name) merged, with the total and where they are.
+struct Stack {
+    id: String,
+    name: String,
+    total: u64,
+    /// Location label and count there, in first-seen order.
+    locations: Vec<(String, u64)>,
+}
+
+fn aggregate(entries: Vec<Entry>) -> Vec<Stack> {
+    let mut stacks: BTreeMap<(String, String), Stack> = BTreeMap::new();
+    for entry in entries {
+        let stack = stacks
+            .entry((entry.id.clone(), entry.name.clone()))
+            .or_insert_with(|| Stack {
+                id: entry.id.clone(),
+                name: entry.name.clone(),
+                total: 0,
+                locations: Vec::new(),
+            });
+        stack.total += entry.count;
+        match stack
+            .locations
+            .iter()
+            .position(|(l, _)| *l == entry.location)
+        {
+            Some(i) => stack.locations[i].1 += entry.count,
+            None => stack.locations.push((entry.location, entry.count)),
+        }
+    }
+    let mut stacks: Vec<Stack> = stacks.into_values().collect();
+    stacks.sort_by(|a, b| b.total.cmp(&a.total).then_with(|| a.name.cmp(&b.name)));
+    stacks
+}
+
+fn list(
+    lines: &mut Vec<String>,
+    entries: Vec<Entry>,
+    scope: &str,
+    query: &str,
+    args: &SectionArgs,
+) {
+    let stacks: Vec<Stack> = aggregate(entries)
+        .into_iter()
+        .filter(|s| {
+            query.is_empty()
+                || s.name.to_lowercase().contains(query)
+                || s.id.to_lowercase().contains(query)
+        })
+        .collect();
+    let filter = if query.is_empty() {
+        String::new()
+    } else {
+        format!(" matching '{query}'")
+    };
+    lines.push(format!("{} item type(s) {scope}{filter}", stacks.len()));
+    for stack in stacks
+        .iter()
+        .skip(args.offset)
+        .take(limit(args.limit, DEFAULT_LIMIT))
+    {
+        lines.push(format!("- {}", stack_line(stack)));
+    }
+}
+
+fn stack_line(stack: &Stack) -> String {
+    let mut locations: Vec<String> = stack
+        .locations
+        .iter()
+        .take(LOCATIONS_SHOWN)
+        .map(|(label, count)| format!("{label} {}", num(*count as f64)))
+        .collect();
+    let hidden = stack.locations.len().saturating_sub(LOCATIONS_SHOWN);
+    if hidden > 0 {
+        locations.push(format!("+{hidden} more"));
+    }
+    format!(
+        "{} [{}] x{}: {}",
+        stack.name,
+        stack.id,
+        num(stack.total as f64),
+        locations.join(", ")
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn entry(location: &str, id: &str, name: &str, count: u64) -> Entry {
+        Entry {
+            location: location.into(),
+            id: id.into(),
+            name: name.into(),
+            count,
+        }
+    }
+
+    #[test]
+    fn merges_identical_items_across_locations() {
+        let bottle = "GRAND_EXP_BOTTLE";
+        let stacks = aggregate(vec![
+            entry("backpack 10", bottle, "Grand Exp Bottle", 64),
+            entry("backpack 10", bottle, "Grand Exp Bottle", 64),
+            entry("ender chest", bottle, "Grand Exp Bottle", 1),
+            entry("inventory", "OTHER", "Other", 2),
+            entry("ender chest", bottle, "Grand Exp Bottle (2)", 1),
+        ]);
+
+        assert_eq!(stacks.len(), 3);
+        assert_eq!(
+            stack_line(&stacks[0]),
+            "Grand Exp Bottle [GRAND_EXP_BOTTLE] x129: backpack 10 128, ender chest 1"
+        );
+        assert_eq!(stacks[1].name, "Other");
+    }
+
+    #[test]
+    fn skips_empty_sacks() {
+        let entries = sack_entries(&json!({"ENCHANTED_MELON": 5, "BONE": 0})).unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].name, "Enchanted Melon");
+        assert_eq!(entries[0].count, 5);
+    }
 }
