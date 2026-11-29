@@ -397,7 +397,7 @@ pub struct WatchArgs {
     pub slots: Option<String>,
     /// event: calendar event name, e.g. "Dark Auction" or "Spooky Festival".
     pub event: Option<String>,
-    /// event: minutes before the start to fire, 0 to 1440, default 5.
+    /// event: minutes before the start to fire, 0 to 1440, default 5. Hourly events (Dark Auction): below 60.
     pub minutes_before: Option<i64>,
     /// forge and my_auctions: Minecraft name or UUID. Omit for the server owner.
     pub player: Option<String>,
