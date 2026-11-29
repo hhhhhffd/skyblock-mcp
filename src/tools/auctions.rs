@@ -149,12 +149,7 @@ fn parse(page: &Value) -> Vec<Listing> {
 fn upgrades(item: &Item) -> Vec<String> {
     let mut all = item.upgrades.clone();
     all.extend(item.reforge.iter().map(|r| format!("{r} reforge")));
-    all.extend(
-        item.lore
-            .iter()
-            .filter_map(|line| line.trim().strip_prefix("Held Item: "))
-            .map(|held| format!("holds {held}")),
-    );
+    all.extend(held_item(item));
     let (ultimate, normal): (Vec<_>, Vec<_>) = item
         .enchantments
         .iter()
@@ -166,6 +161,23 @@ fn upgrades(item: &Item) -> Vec<String> {
             .map(|(id, level)| format!("{} {level}", title(id))),
     );
     all
+}
+
+/// `holds Epic Combat Exp Boost`. The lore names the held item but shows its rarity only by
+/// color, which the id spells out for items that come in several rarities.
+fn held_item(item: &Item) -> Option<String> {
+    let name = item
+        .lore
+        .iter()
+        .find_map(|line| line.trim().strip_prefix("Held Item: "))?;
+    let rarity = item.held_item.as_deref().and_then(|id| {
+        let (_, last) = id.rsplit_once('_')?;
+        RARITIES.iter().find(|r| r.eq_ignore_ascii_case(last))
+    });
+    Some(match rarity {
+        Some(rarity) if !matches(name, rarity) => format!("holds {} {name}", title(rarity)),
+        _ => format!("holds {name}"),
+    })
 }
 
 /// Whether the upgrade satisfies a wanted term. A term ending in a level names the upgrade
@@ -408,6 +420,15 @@ mod tests {
             "{out}"
         );
         assert!(satisfies("Ultimate Wise 5", "wise 5"));
+        let pet = Item {
+            lore: vec!["Held Item: Combat Exp Boost".into()],
+            held_item: Some("PET_ITEM_COMBAT_SKILL_BOOST_EPIC".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            held_item(&pet).as_deref(),
+            Some("holds Epic Combat Exp Boost")
+        );
         assert!(render(&listings, &query, "hyperion", 0).is_none());
     }
 }

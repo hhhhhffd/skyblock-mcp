@@ -45,6 +45,8 @@ pub struct Item {
     pub upgrades: Vec<String>,
     /// Pet type (e.g. `GOLDEN_DRAGON`) when the item is a pet.
     pub pet_type: Option<String>,
+    /// Item a pet holds, by id.
+    pub held_item: Option<String>,
     /// Lore lines without color codes.
     pub lore: Vec<String>,
 }
@@ -119,6 +121,10 @@ fn item(slot: &Nbt) -> Option<Item> {
     enchantments.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
 
     let positive = |name: &str| attr(name).and_then(int).unwrap_or(0).max(0) as u32;
+    let pet = attr("petInfo")
+        .and_then(text)
+        .and_then(|info| serde_json::from_str::<Value>(&info).ok());
+    let pet_field = |name: &str| pet.as_ref()?[name].as_str().map(str::to_string);
     Some(Item {
         id: attr("id").and_then(text).unwrap_or_default(),
         name: display
@@ -131,10 +137,8 @@ fn item(slot: &Nbt) -> Option<Item> {
         recombobulated: positive("rarity_upgrades") > 0,
         reforge: attr("modifier").and_then(text).map(|m| reforge_name(&m)),
         upgrades: upgrades(extra),
-        pet_type: attr("petInfo")
-            .and_then(text)
-            .and_then(|info| serde_json::from_str::<Value>(&info).ok())
-            .and_then(|info| info["type"].as_str().map(str::to_string)),
+        pet_type: pet_field("type"),
+        held_item: pet_field("heldItem"),
         stars: positive("upgrade_level").max(positive("dungeon_item_level")),
         enchantments,
         lore,

@@ -307,20 +307,26 @@ fn farming(member: &Value, garden: &Value, garden_table: &Value) -> Result<Vec<S
         .map(|(medal, count)| format!("{medal} {count}"))
         .collect();
     let inventory = &jacob["medals_inv"];
-    let mut lines = vec![
-        format!(
-            "Jacob's contests {}: {}",
-            jacob["contests"].as_object().map_or(0, |c| c.len()),
-            medals.join(", ")
-        ),
-        format!(
-            "Medals in inventory: gold {}, silver {}, bronze {}",
-            num(amount(&inventory["gold"])),
-            num(amount(&inventory["silver"])),
-            num(amount(&inventory["bronze"]))
-        ),
-    ];
-    let copper = num(amount(&member["garden_player_data"]["copper"]));
+    let mut lines = if jacob.is_object() {
+        vec![
+            format!(
+                "Jacob's contests {}: {}",
+                jacob["contests"].as_object().map_or(0, |c| c.len()),
+                medals.join(", ")
+            ),
+            format!(
+                "Medals in inventory: gold {}, silver {}, bronze {}",
+                num(amount(&inventory["gold"])),
+                num(amount(&inventory["silver"])),
+                num(amount(&inventory["bronze"]))
+            ),
+        ]
+    } else {
+        vec!["Jacob's contests: no data".to_string()]
+    };
+    let copper = member["garden_player_data"]["copper"]
+        .as_f64()
+        .map_or_else(|| "no data".to_string(), num);
     match garden["garden"]["garden_experience"].as_f64() {
         Some(xp) => {
             let thresholds =

@@ -100,7 +100,7 @@ pub struct ForumSearchArgs {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ForumThreadArgs {
-    /// Thread id or link, as returned by forum_search.
+    /// Thread id or link, as returned by forum_search (a post link opens its page).
     pub thread: String,
     /// Thread page, from 1.
     pub page: Option<u32>,

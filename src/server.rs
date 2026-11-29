@@ -66,7 +66,7 @@ impl SkyblockServer {
     }
 
     #[tool(
-        description = "Skill levels. section: omit for all skills, or mining (HotM, powder), farming, fishing.",
+        description = "Skill levels. section: omit for all skills, or mining (HotM, powder), farming, fishing. query filters only the summary; no limit or offset.",
         annotations(read_only_hint = true)
     )]
     async fn skills(&self, Parameters(args): Parameters<SectionArgs>) -> CallToolResult {
@@ -106,7 +106,7 @@ impl SkyblockServer {
     }
 
     #[tool(
-        description = "Collection tiers. section: farming, mining, combat, foraging, fishing, rift; omit for totals.",
+        description = "Collection tiers. section: farming, mining, combat, foraging, fishing, rift; omit for totals (limit and offset need a section or query).",
         annotations(read_only_hint = true)
     )]
     async fn collections(&self, Parameters(args): Parameters<SectionArgs>) -> CallToolResult {
@@ -130,7 +130,7 @@ impl SkyblockServer {
     }
 
     #[tool(
-        description = "Catacombs and class levels. section: floors or master for per-floor stats.",
+        description = "Catacombs and class levels. section: floors or master for per-floor stats (query filters floors; no limit or offset).",
         annotations(read_only_hint = true)
     )]
     async fn dungeons(&self, Parameters(args): Parameters<SectionArgs>) -> CallToolResult {
@@ -210,7 +210,7 @@ impl SkyblockServer {
     }
 
     #[tool(
-        description = "Read the posts of a Hypixel forum thread found with forum_search.",
+        description = "Read the posts of a Hypixel forum thread found with forum_search. A result such as 123/post-456 opens at that post.",
         annotations(read_only_hint = true)
     )]
     async fn forum_thread(&self, Parameters(args): Parameters<ForumThreadArgs>) -> CallToolResult {
