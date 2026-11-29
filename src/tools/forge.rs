@@ -1,6 +1,6 @@
 //! Forge: when each forging item is ready, using NEU forge durations and Quick Forge.
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use serde_json::Value;
 
 use crate::{
@@ -78,14 +78,15 @@ pub async fn processes(app: &App, member: &Value) -> Result<Vec<Process>> {
             let slot = process["slot"]
                 .as_i64()
                 .with_context(|| format!("{forge} process {id} has no slot"))?;
-            let ready = match duration(app, id).await {
+            let pet = process["type"] == "PETS";
+            let ready = match duration(app, id, pet).await {
                 Ok(seconds) => Ok(ready_at(started, seconds, reduction)),
                 Err(error) => Err(format!("{error:#}")),
             };
             found.push(Process {
                 forge: forge.clone(),
                 slot,
-                item: item_name(id),
+                item: item_name(id, pet),
                 started,
                 ready,
             });
@@ -95,16 +96,48 @@ pub async fn processes(app: &App, member: &Value) -> Result<Vec<Process>> {
     Ok(found)
 }
 
+/// Tiers tried for a forged pet, most likely first. NEU stores a pet as `<TYPE>;<tier>`, and only
+/// the tier that is forged has a forge recipe; Legendary (4) is the usual one.
+const PET_TIERS: [u8; 6] = [4, 3, 5, 2, 1, 0];
+
+/// NEU item ids to try for a forge process. A pet is forged by its type, so its id is `AMMONITE`
+/// and the NEU file is `AMMONITE;<tier>`.
+fn neu_ids(id: &str, pet: bool) -> Vec<String> {
+    if pet {
+        PET_TIERS
+            .iter()
+            .map(|tier| format!("{id};{tier}"))
+            .collect()
+    } else {
+        vec![id.to_string()]
+    }
+}
+
 /// Forge time of an item in seconds, from its NEU forge recipe.
-async fn duration(app: &App, id: &str) -> Result<u64> {
-    let item = app.neu.item(id).await?;
-    item["recipes"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .find(|recipe| recipe["type"] == "forge")
-        .and_then(|recipe| recipe["duration"].as_u64())
-        .with_context(|| format!("NEU has no forge recipe with a duration for {id}"))
+async fn duration(app: &App, id: &str, pet: bool) -> Result<u64> {
+    let mut last_failure = None;
+    for neu_id in neu_ids(id, pet) {
+        let item = match app.neu.item(&neu_id).await {
+            Ok(item) => item,
+            Err(error) => {
+                last_failure = Some(error);
+                continue;
+            }
+        };
+        let seconds = item["recipes"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|recipe| recipe["type"] == "forge")
+            .and_then(|recipe| recipe["duration"].as_u64());
+        if let Some(seconds) = seconds {
+            return Ok(seconds);
+        }
+    }
+    match last_failure {
+        Some(error) => Err(error.context(format!("no NEU forge recipe for {id}"))),
+        None => bail!("NEU has no forge recipe with a duration for {id}"),
+    }
 }
 
 /// Unix seconds when a process started at `started` and taking `seconds` finishes, with `reduction`
@@ -137,10 +170,11 @@ fn molten_forge(election: &Value) -> bool {
         || mayor["minister"]["perk"]["name"] == "Molten Forge"
 }
 
-/// `ENCHANTED_GLACITE` style ids are items; `AMMONITE;4` is a pet of that tier.
-fn item_name(id: &str) -> String {
+/// `ENCHANTED_GLACITE` style ids are items; `AMMONITE;4` and `AMMONITE` of type PETS are pets.
+fn item_name(id: &str, pet: bool) -> String {
     match id.split_once(';') {
-        Some((pet, _)) => format!("{} pet", title(pet)),
+        Some((pet_type, _)) => format!("{} pet", title(pet_type)),
+        None if pet => format!("{} pet", title(id)),
         None => title(id),
     }
 }
@@ -210,7 +244,22 @@ mod tests {
 
     #[test]
     fn names_items_and_pets() {
-        assert_eq!(item_name("GLACITE_AMALGAMATION"), "Glacite Amalgamation");
-        assert_eq!(item_name("AMMONITE;4"), "Ammonite pet");
+        assert_eq!(
+            item_name("GLACITE_AMALGAMATION", false),
+            "Glacite Amalgamation"
+        );
+        assert_eq!(item_name("AMMONITE;4", false), "Ammonite pet");
+        assert_eq!(item_name("AMMONITE", true), "Ammonite pet");
+    }
+
+    #[test]
+    fn forged_pet_is_looked_up_by_tier() {
+        let ids = neu_ids("AMMONITE", true);
+        assert_eq!(ids[0], "AMMONITE;4");
+        assert!(!ids.contains(&"AMMONITE".to_string()));
+        assert_eq!(
+            neu_ids("GLACITE_AMALGAMATION", false),
+            ["GLACITE_AMALGAMATION"]
+        );
     }
 }
