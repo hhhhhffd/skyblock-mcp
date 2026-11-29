@@ -493,8 +493,8 @@ async fn check_auction(
     max_price: f64,
     now: i64,
 ) -> Result<Checked> {
-    let listings = auctions::listings(app, false).await?;
-    let lowest = auctions::cheapest(&listings, args, now as u64 * 1000)?;
+    let bin = auctions::listings(app, false).await?;
+    let lowest = auctions::cheapest(&bin.listings, args, now as u64 * 1000)?;
     let summary = match lowest {
         Some(listing) => format!(
             "lowest BIN {}; fires at {max_price} or less",
@@ -503,7 +503,7 @@ async fn check_auction(
         None => format!("no matching BIN; fires at {max_price} or less"),
     };
     let best = lowest.filter(|listing| listing.price <= max_price);
-    let met = best.is_some();
+    let met = met_after_check(watch.met, best.is_some(), bin.complete);
     let fired = match best {
         Some(listing) if !watch.met => {
             vec![format!(
@@ -515,6 +515,12 @@ async fn check_auction(
     };
     watch.met = met;
     Ok(Checked { fired, summary })
+}
+
+/// Whether an auction watch holds after a check. A download that skipped pages cannot show that a
+/// listing is gone, so an earlier match is kept.
+fn met_after_check(was_met: bool, found: bool, complete: bool) -> bool {
+    found || (!complete && was_met)
 }
 
 /// The member object of a profile, read again on every check so that Quick Forge changes count.
@@ -1175,6 +1181,14 @@ mod tests {
             .expect("corrupt file must fail");
         assert!(format!("{error:#}").contains(STATE_FILE));
         let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_skipped_page_does_not_clear_a_met_auction_watch() {
+        assert!(met_after_check(true, false, false));
+        assert!(!met_after_check(true, false, true));
+        assert!(met_after_check(false, true, false));
+        assert!(!met_after_check(false, false, false));
     }
 
     #[test]

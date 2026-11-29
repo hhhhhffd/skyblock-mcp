@@ -227,7 +227,8 @@ async fn auction_target(app: &Arc<App>, args: &WatchArgs, now: i64) -> Result<Ta
         force: false,
     };
     check_filters(&search)?;
-    let listings = auctions::listings(app, false).await?;
+    let bin = auctions::listings(app, false).await?;
+    let listings = &bin.listings;
     let now_ms = now as u64 * 1000;
     let Some(located) = slang::locate(app, item, |query| {
         auctions::is_named(&listings, args.rarity.as_deref(), query, now_ms).then_some(())
@@ -241,13 +242,13 @@ async fn auction_target(app: &Arc<App>, args: &WatchArgs, now: i64) -> Result<Ta
     let items = app.hypixel.items(false).await?;
     let names = item::names(&items);
     let (id, rarity) = auctions::exact_item(
-        &listings,
+        listings,
         &names,
         &located.query,
         args.rarity.as_deref(),
         now_ms,
     )?;
-    auctions::check_with(&listings, &id, args.with.as_deref(), now_ms)?;
+    auctions::check_with(listings, &id, args.with.as_deref(), now_ms)?;
     search.query = id;
     search.rarity = rarity;
     Ok(Target::Auction {

@@ -59,8 +59,15 @@ pub struct Listing {
     floor_tier: Option<u32>,
 }
 
+/// The BIN listings of the auction house, as downloaded.
+pub struct Bin {
+    pub listings: Vec<Listing>,
+    /// False when pages vanished during the download, so some listings may be missing.
+    pub complete: bool,
+}
+
 pub struct Index {
-    cache: Cache<Vec<Listing>>,
+    cache: Cache<Bin>,
 }
 
 impl Index {
@@ -72,7 +79,7 @@ impl Index {
 }
 
 /// The BIN listings of the whole auction house, from the index shared by every caller.
-pub async fn listings(app: &Arc<App>, force: bool) -> Result<Arc<Vec<Listing>>> {
+pub async fn listings(app: &Arc<App>, force: bool) -> Result<Arc<Bin>> {
     app.auctions
         .cache
         .get("bin", force, || fetch(app.clone()))
@@ -93,7 +100,7 @@ pub async fn run(app: &Arc<App>, args: &AuctionArgs) -> Result<String> {
     check_length("with", args.with.as_deref().unwrap_or_default())?;
     latin("with", args.with.as_deref().unwrap_or_default())?;
     slang::search(app, Market::Auctions, &args.query, |query| {
-        render(&listings, args, query, now)
+        render(&listings.listings, args, query, now)
     })
     .await
 }
@@ -117,13 +124,14 @@ pub fn check_filters(args: &AuctionArgs) -> Result<()> {
 }
 
 /// Downloads every page and keeps the BIN listings, sorted by price.
-async fn fetch(app: Arc<App>) -> Result<Vec<Listing>> {
+async fn fetch(app: Arc<App>) -> Result<Bin> {
     let first = app.hypixel.auction_page(0).await?;
     let pages = first["totalPages"]
         .as_u64()
         .context("auction response has no totalPages")?
         .min(MAX_PAGES);
     let mut listings = parse(&first);
+    let mut complete = true;
     let mut tasks = JoinSet::new();
     let mut next = 1;
     loop {
@@ -139,13 +147,17 @@ async fn fetch(app: Arc<App>) -> Result<Vec<Listing>> {
         match done.context("auction download task failed")? {
             Ok(page) => listings.extend(page),
             // Pages disappear when auctions end while we are downloading.
-            Err(error) if error.to_string().contains("Page not found") => {}
+            Err(error) if error.to_string().contains("Page not found") => complete = false,
             Err(error) => return Err(error),
         }
     }
+    // An empty index means the download failed in a way that did not raise an error.
+    if listings.is_empty() {
+        bail!("the auction index has no BIN listings");
+    }
     listings.sort_by(|a, b| a.price.total_cmp(&b.price));
     release_free_memory();
-    Ok(listings)
+    Ok(Bin { listings, complete })
 }
 
 /// Returns the memory of the downloaded pages to the system instead of keeping it for reuse.
