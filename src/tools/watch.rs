@@ -129,6 +129,7 @@ async fn create(app: &Arc<App>, args: &WatchArgs, now: i64) -> Result<String> {
         met: false,
         seen: Vec::new(),
         listed: BTreeMap::new(),
+        pending: BTreeMap::new(),
         synced: false,
     };
     // The check validates the target against live data and gives the current state. Its state is

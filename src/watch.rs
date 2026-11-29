@@ -40,7 +40,11 @@ pub const MAX_ACTIVE: usize = 20;
 const MAX_EVENTS: usize = 200;
 /// Occurrence keys remembered per watch; the oldest are forgotten first.
 const MAX_SEEN: usize = 200;
-const POLL: Duration = Duration::from_secs(60);
+/// The ended feed covers about 60 seconds and lags a few seconds. Polls every 50 seconds overlap in
+/// the feed, so a sale is in two consecutive snapshots and a lot claimed between polls is not lost.
+const POLL: Duration = Duration::from_secs(50);
+/// How long a lot that left the auction list is looked up in the ended feed.
+const PENDING_FOR: i64 = 300;
 /// A calendar occurrence still counts as due this many seconds after its start, so that a check
 /// running late does not miss it.
 const LATE: i64 = 120;
@@ -66,6 +70,10 @@ pub struct Watch {
     /// Sales watches: active auctions seen unsold, auction id -> item name.
     #[serde(default)]
     pub listed: BTreeMap<String, String>,
+    /// Sales watches: lots that left the auction list, waiting for the ended feed to tell whether
+    /// they sold.
+    #[serde(default)]
+    pub pending: BTreeMap<String, Pending>,
     /// Sales watches: whether the first check ran. That check records the lots already sold
     /// without reporting them.
     #[serde(default)]
@@ -144,6 +152,14 @@ fn trade_words(side: Side) -> (&'static str, &'static str) {
         Side::InstaSell => ("instasold", "or more"),
         Side::InstaBuy => ("instabought", "or less"),
     }
+}
+
+/// A lot that left the auction list.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Pending {
+    pub item: String,
+    /// Unix seconds when the lot was first missing from the list.
+    pub since: i64,
 }
 
 /// An event delivered to the webhook. The `data` of an SSE message is this object as JSON.
@@ -534,7 +550,7 @@ fn forge_update(watch: &mut Watch, all: bool, processes: &[Process], now: i64) -
             processes.iter().map(key).collect::<Vec<_>>().join(",")
         );
         let fired = if total > 0 && ready_count == total && !watch.seen.contains(&set) {
-            remember(&mut watch.seen, set);
+            remember(&mut watch.seen, set, &HashSet::new());
             vec![format!("all {total} forge processes are ready")]
         } else {
             Vec::new()
@@ -546,7 +562,7 @@ fn forge_update(watch: &mut Watch, all: bool, processes: &[Process], now: i64) -
     for process in processes.iter().filter(|p| ready(p)) {
         let known = key(process);
         if !watch.seen.contains(&known) {
-            remember(&mut watch.seen, known);
+            remember(&mut watch.seen, known, &HashSet::new());
             fired.push(format!(
                 "{} in {} slot {} is ready",
                 process.item, process.forge, process.slot
@@ -569,7 +585,7 @@ fn check_event(watch: &mut Watch, name: &str, minutes_before: i64, now: i64) -> 
         if occurrence.start > now - LATE {
             let key = occurrence.start.to_string();
             if !watch.seen.contains(&key) {
-                remember(&mut watch.seen, key);
+                remember(&mut watch.seen, key, &HashSet::new());
                 fired.push(if occurrence.start > now {
                     format!(
                         "{name} starts in {} ({})",
@@ -600,11 +616,12 @@ async fn check_sales(app: &App, watch: &mut Watch, player: &str, now: i64) -> Re
     let auctions = response["auctions"]
         .as_array()
         .context("auction response has no auctions")?;
-    // Only an auction that left the list needs the ended feed to tell whether it sold.
-    let left = watch
-        .listed
-        .keys()
-        .any(|uuid| !auctions.iter().any(|a| a["uuid"].as_str() == Some(uuid)));
+    // The ended feed is needed only when a lot left the list or is still waiting for it.
+    let left = !watch.pending.is_empty()
+        || watch
+            .listed
+            .keys()
+            .any(|uuid| !auctions.iter().any(|a| a["uuid"].as_str() == Some(uuid)));
     let ended = if left {
         let response = app.hypixel.ended_auctions().await?;
         response["auctions"]
@@ -621,7 +638,7 @@ async fn check_sales(app: &App, watch: &mut Watch, player: &str, now: i64) -> Re
     })
 }
 
-/// Updates a sales watch from the player's auctions and, when any left the list, the ended feed.
+/// Updates a sales watch from the player's auctions and, when lots left the list, the ended feed.
 /// Returns the sales to report.
 fn apply_sales(
     watch: &mut Watch,
@@ -633,7 +650,15 @@ fn apply_sales(
     let now_ms = now * 1000;
     let mut fired = Vec::new();
     let mut listed = BTreeMap::new();
-    let mut present = HashSet::with_capacity(auctions.len());
+    let present = auctions
+        .iter()
+        .map(|auction| {
+            Ok(auction["uuid"]
+                .as_str()
+                .context("auction without uuid")?
+                .to_string())
+        })
+        .collect::<Result<HashSet<String>>>()?;
     for auction in auctions {
         let uuid = auction["uuid"].as_str().context("auction without uuid")?;
         let item = auction["item_name"].as_str().unwrap_or("item");
@@ -642,28 +667,42 @@ fn apply_sales(
         let has_bids = auction["bids"]
             .as_array()
             .is_some_and(|bids| !bids.is_empty());
-        present.insert(uuid.to_string());
         if (auction["bin"] == true && price > 0.0) || (ended && has_bids) {
-            record_sale(watch, uuid, item, price, initial, &mut fired);
+            record_sale(watch, uuid, item, price, initial, &present, &mut fired);
         } else if !ended {
             listed.insert(uuid.to_string(), item.to_string());
         }
     }
-    // An auction that left the list was claimed or ended: the ended feed tells whether it sold.
-    let vanished: Vec<(String, String)> = watch
-        .listed
-        .iter()
-        .filter(|(uuid, _)| !present.contains(uuid.as_str()))
-        .map(|(uuid, item)| (uuid.clone(), item.clone()))
-        .collect();
-    for (uuid, item) in vanished {
-        let sale = ended
-            .iter()
-            .find(|entry| entry["auction_id"].as_str() == Some(uuid.as_str()));
-        if let Some(price) = sale.and_then(|entry| entry["price"].as_f64()) {
-            record_sale(watch, &uuid, &item, price, false, &mut fired);
+    // A lot that left the list was claimed or ended: it waits for the ended feed.
+    for (uuid, item) in &watch.listed {
+        if !present.contains(uuid) {
+            watch
+                .pending
+                .entry(uuid.clone())
+                .or_insert_with(|| Pending {
+                    item: item.clone(),
+                    since: now,
+                });
         }
     }
+    let sold: Vec<(String, Pending, f64)> = watch
+        .pending
+        .iter()
+        .filter_map(|(uuid, lot)| {
+            let entry = ended
+                .iter()
+                .find(|entry| entry["auction_id"].as_str() == Some(uuid.as_str()))?;
+            Some((uuid.clone(), lot.clone(), entry["price"].as_f64()?))
+        })
+        .collect();
+    for (uuid, lot, price) in sold {
+        watch.pending.remove(&uuid);
+        record_sale(watch, &uuid, &lot.item, price, false, &present, &mut fired);
+    }
+    // A lot the feed never shows within PENDING_FOR expired or was claimed without a sale.
+    watch
+        .pending
+        .retain(|uuid, lot| !present.contains(uuid) && now - lot.since < PENDING_FOR);
     watch.listed = listed;
     watch.synced = true;
     Ok(fired)
@@ -676,22 +715,31 @@ fn record_sale(
     item: &str,
     price: f64,
     initial: bool,
+    present: &HashSet<String>,
     fired: &mut Vec<String>,
 ) {
     if watch.seen.iter().any(|seen| seen == auction) {
         return;
     }
-    remember(&mut watch.seen, auction.to_string());
+    remember(&mut watch.seen, auction.to_string(), present);
     if !initial {
         fired.push(format!("{item} sold for {} coins", num(price)));
     }
 }
 
-/// Remembers a reported key, forgetting the oldest beyond `MAX_SEEN`.
-fn remember(seen: &mut Vec<String>, key: String) {
+/// Remembers a reported key. Beyond `MAX_SEEN` the oldest keys are forgotten, except those in
+/// `pinned`: a key still in the current data would otherwise be reported again.
+fn remember(seen: &mut Vec<String>, key: String, pinned: &HashSet<String>) {
     seen.push(key);
-    let excess = seen.len().saturating_sub(MAX_SEEN);
-    seen.drain(..excess);
+    let mut excess = seen.len().saturating_sub(MAX_SEEN);
+    seen.retain(|key| {
+        if excess > 0 && !pinned.contains(key) {
+            excess -= 1;
+            false
+        } else {
+            true
+        }
+    });
 }
 
 /// `?after=N`: the events to replay when no `Last-Event-ID` header is sent.
@@ -776,6 +824,7 @@ mod tests {
             met: false,
             seen: Vec::new(),
             listed: BTreeMap::new(),
+            pending: BTreeMap::new(),
             synced: false,
         }
     }
@@ -936,15 +985,63 @@ mod tests {
         let fired = apply_sales(&mut watch, &[], &ended, NOW).unwrap();
         assert_eq!(fired.len(), 1, "{fired:?}");
         assert!(fired[0].starts_with("Thing sold for"));
-        assert!(
-            watch.listed.is_empty(),
-            "expired lot is dropped without a sale"
-        );
+        assert!(watch.listed.is_empty());
+        assert_eq!(watch.pending.keys().collect::<Vec<_>>(), ["expired"]);
         assert!(
             apply_sales(&mut watch, &[], &ended, NOW)
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn a_vanished_lot_waits_for_the_ended_feed_for_several_polls() {
+        let mut watch = event_watch(false);
+        watch.synced = true;
+        watch.listed.insert("late".into(), "Thing".into());
+        // Not in the feed yet, as the feed lags: no sale and no loss.
+        assert!(apply_sales(&mut watch, &[], &[], NOW).unwrap().is_empty());
+        assert!(watch.pending.contains_key("late"));
+        let ended = [json!({"auction_id": "late", "price": 900.0})];
+        let fired = apply_sales(&mut watch, &[], &ended, NOW + 100).unwrap();
+        assert_eq!(fired.len(), 1, "{fired:?}");
+        assert!(watch.pending.is_empty());
+        assert!(
+            apply_sales(&mut watch, &[], &ended, NOW + 150)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_pending_lot_is_dropped_after_the_wait() {
+        let mut watch = event_watch(false);
+        watch.synced = true;
+        watch.listed.insert("gone".into(), "Thing".into());
+        apply_sales(&mut watch, &[], &[], NOW).unwrap();
+        apply_sales(&mut watch, &[], &[], NOW + PENDING_FOR - 1).unwrap();
+        assert_eq!(watch.pending.len(), 1);
+        assert!(
+            apply_sales(&mut watch, &[], &[], NOW + PENDING_FOR)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(watch.pending.is_empty());
+    }
+
+    #[test]
+    fn sold_lots_still_listed_are_not_reported_again_when_old_ones_are_forgotten() {
+        let mut watch = event_watch(false);
+        watch.synced = true;
+        let sold: Vec<Value> = (0..MAX_SEEN + 50)
+            .map(|n| auction(&format!("lot{n}"), true, 100.0, NOW + 900, 0))
+            .collect();
+        assert_eq!(
+            apply_sales(&mut watch, &sold, &[], NOW).unwrap().len(),
+            MAX_SEEN + 50
+        );
+        assert!(apply_sales(&mut watch, &sold, &[], NOW).unwrap().is_empty());
+        assert_eq!(watch.seen.len(), MAX_SEEN + 50);
     }
 
     #[test]
