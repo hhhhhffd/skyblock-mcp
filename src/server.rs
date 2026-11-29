@@ -12,8 +12,8 @@ use rmcp::{
 use crate::{
     App,
     args::{
-        AuctionArgs, ForumSearchArgs, ForumThreadArgs, GuideArgs, ListArgs, PlayerArgs, SearchArgs,
-        SectionArgs, SlangArgs, WikiPageArgs, WikiSearchArgs,
+        AuctionArgs, CalendarArgs, ForumSearchArgs, ForumThreadArgs, GuideArgs, ListArgs,
+        PlayerArgs, SearchArgs, SectionArgs, SlangArgs, WikiPageArgs, WikiSearchArgs,
     },
     format, tools,
 };
@@ -117,6 +117,22 @@ impl SkyblockServer {
     )]
     async fn minions(&self, Parameters(args): Parameters<ListArgs>) -> CallToolResult {
         section_tool!(self, args, tools::minions::run)
+    }
+
+    #[tool(
+        description = "Forge: each forging item with its ready time (UTC) and time left, or READY. Uses NEU forge durations and Quick Forge; a Molten Forge perk is reported but not applied.",
+        annotations(read_only_hint = true)
+    )]
+    async fn forge(&self, Parameters(args): Parameters<PlayerArgs>) -> CallToolResult {
+        respond(tools::forge::run(&self.app, &args).await)
+    }
+
+    #[tool(
+        description = "SkyBlock date, mayor and minister with the current election candidates, and the next events (Dark Auction, Jacob's Farming Contest, Spooky Festival, Traveling Zoo, Hoppity's Hunt, election dates...), in UTC. limit: events to show.",
+        annotations(read_only_hint = true)
+    )]
+    async fn calendar(&self, Parameters(args): Parameters<CalendarArgs>) -> CallToolResult {
+        respond(tools::calendar::run(&self.app, &args).await)
     }
 
     #[tool(

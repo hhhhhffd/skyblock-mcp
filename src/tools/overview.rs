@@ -95,7 +95,7 @@ fn fairy_souls(member: &Value) -> String {
 }
 
 /// `YYYY-MM-DD` in UTC for a Unix time in milliseconds (proleptic Gregorian calendar).
-fn date(millis: i64) -> String {
+pub fn date(millis: i64) -> String {
     // Days since 0000-03-01, after Howard Hinnant's civil_from_days.
     let z = millis.div_euclid(86_400_000) + 719_468;
     let era = z.div_euclid(146_097);

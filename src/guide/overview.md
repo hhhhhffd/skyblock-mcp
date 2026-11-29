@@ -11,6 +11,8 @@ Profile (take `player`, `profile`, `force`):
 - dungeons [section: floors|master]
 - misc [section: essence|kills|crimson|rift|bestiary]
 - networth [section: category name]
+- forge: each forge slot with its ready time (UTC) or READY
+Calendar (no profile; `limit`): SkyBlock date, mayor, and upcoming events in UTC.
 Market: bazaar, auctions [with, rarity, min_stars], item (all need `query`).
 Slang: slang(query) explains player words; market tools and list `query` understand them already.
 List views accept `query`, `limit` (max 50) and `offset`; summaries reject them.
