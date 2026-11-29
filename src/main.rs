@@ -14,7 +14,7 @@ mod tools;
 use std::{sync::Arc, time::Duration};
 
 use anyhow::{Context, Result};
-use axum::{Router, http::StatusCode};
+use axum::{Router, response::Redirect};
 use rmcp::transport::streamable_http_server::{
     StreamableHttpServerConfig, StreamableHttpService, session::local::LocalSessionManager,
 };
@@ -88,9 +88,14 @@ async fn serve() -> Result<()> {
         mcp_config,
     );
     // The secret path is the only authentication; it must never be logged.
+    // A wrong path is redirected to the player's public stats page instead of answering 404.
+    let stats_url = format!("https://sky.shiiyu.moe/stats/{}", app.config.ign);
     let router = Router::new()
         .nest_service(&format!("/{}/mcp", app.config.secret), mcp)
-        .fallback(|| async { StatusCode::NOT_FOUND });
+        .fallback(move || {
+            let stats_url = stats_url.clone();
+            async move { Redirect::temporary(&stats_url) }
+        });
 
     let listener = tokio::net::TcpListener::bind(&app.config.bind_addr)
         .await
