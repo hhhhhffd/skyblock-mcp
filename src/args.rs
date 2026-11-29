@@ -66,6 +66,43 @@ impl ListArgs {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct GearArgs {
+    /// Minecraft name or UUID. Omit for the server owner.
+    pub player: Option<String>,
+    /// Profile cute name (e.g. "Peach"). Omit for the default profile.
+    pub profile: Option<String>,
+    /// Part of the data to show, see the tool description. Omit for the overview.
+    pub section: Option<String>,
+    /// Name or id filter, or `#` and the ref of one exact item (e.g. "#baba24cd").
+    pub query: Option<String>,
+    /// Minimum dungeon quality, 0 to 50. Lists matching items from every place, with place and slot.
+    pub quality: Option<u32>,
+    /// Dungeon floor the item dropped from: F1 to F7, M1 to M7 or E. Floors F4 to F7 and M1 to M4 share a tier with the other mode, so F4 also finds M1 items.
+    pub floor: Option<String>,
+    /// Maximum list entries, 1 to 50 (default 10).
+    pub limit: Option<usize>,
+    /// List entries to skip.
+    #[serde(default)]
+    pub offset: usize,
+    /// Bypass the cache and fetch fresh data.
+    #[serde(default)]
+    pub force: bool,
+}
+
+impl GearArgs {
+    /// `section` trimmed and lowercased; `None` when blank.
+    pub fn section(&self) -> Option<String> {
+        non_blank(&self.section).map(str::to_lowercase)
+    }
+
+    /// `query` trimmed; `None` when blank.
+    pub fn query(&self) -> Option<&str> {
+        non_blank(&self.query)
+    }
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct SearchArgs {
     /// Required. Item name or id, case-insensitive substring (e.g. "enchanted diamond").
     #[serde(default)]

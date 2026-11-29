@@ -101,6 +101,8 @@ struct Entry {
     id: String,
     name: String,
     count: u64,
+    /// Short ref of a single item with a uuid, see `gear`.
+    reference: Option<String>,
 }
 
 struct Storage {
@@ -233,6 +235,7 @@ fn decode_entries(location: &str, container: &Value) -> Result<Option<Vec<Entry>
             .map(|item| Entry {
                 location: location.to_string(),
                 name: display_name(&item),
+                reference: item.short_ref().map(str::to_string),
                 id: item.id,
                 count: u64::from(item.count),
             })
@@ -291,6 +294,7 @@ fn toolkit_entries(
                     .get(item.id.as_str())
                     .cloned()
                     .unwrap_or_else(|| title(&item.id)),
+                reference: None,
                 id: item.id,
                 count: 1,
             });
@@ -310,6 +314,7 @@ fn sack_entries(counts: &Value, names: &HashMap<&str, String>) -> Option<Vec<Ent
                 Some(Entry {
                     location: "sacks".into(),
                     name: names.get(id.as_str()).cloned().unwrap_or_else(|| title(id)),
+                    reference: None,
                     id: id.clone(),
                     count,
                 })
@@ -371,6 +376,8 @@ struct Stack {
     id: String,
     name: String,
     total: u64,
+    /// Ref of the item when the stack is one item with a uuid.
+    reference: Option<String>,
     /// Location label and count there, in first-seen order.
     locations: Vec<(String, u64)>,
 }
@@ -384,6 +391,7 @@ fn aggregate(entries: Vec<Entry>) -> Vec<Stack> {
                 id: entry.id.clone(),
                 name: entry.name.clone(),
                 total: 0,
+                reference: entry.reference.clone(),
                 locations: Vec::new(),
             });
         stack.total += entry.count;
@@ -427,7 +435,18 @@ fn list(
     };
     let rows: Vec<String> = stacks
         .iter()
-        .map(|stack| format!("- {}", stack_line(stack, shown)))
+        .map(|stack| {
+            let mut row = format!("- {}", stack_line(stack, shown));
+            // Only a single item has a ref that `gear` can use.
+            if let Some(reference) = stack
+                .reference
+                .as_deref()
+                .filter(|_| stack.total == 1 && query.is_some())
+            {
+                row.push_str(&format!(" #{reference}"));
+            }
+            row
+        })
         .collect();
     paged(lines, &rows, args.offset, limit(args.limit, DEFAULT_LIMIT));
 }
@@ -463,6 +482,7 @@ mod tests {
             id: id.into(),
             name: name.into(),
             count,
+            reference: None,
         }
     }
 

@@ -7,14 +7,19 @@ const MARKER_RESERVE: usize = 96;
 
 /// Joins lines, cutting at the size limit with a note on how much was dropped.
 pub fn finish(lines: Vec<String>) -> String {
+    finish_up_to(lines, MAX_OUTPUT_BYTES)
+}
+
+/// `finish` with a limit other than the default, for answers that are meant to be longer.
+pub fn finish_up_to(lines: Vec<String>, max: usize) -> String {
     let full = lines.join("\n");
-    if full.len() <= MAX_OUTPUT_BYTES {
+    if full.len() <= max {
         return full;
     }
     let mut out = String::new();
     let mut kept = 0;
     for line in &lines {
-        if out.len() + line.len() + 1 > MAX_OUTPUT_BYTES - MARKER_RESERVE {
+        if out.len() + line.len() + 1 > max - MARKER_RESERVE {
             break;
         }
         out.push_str(line);
@@ -133,7 +138,8 @@ pub fn num(value: f64) -> String {
     trim(value, 1)
 }
 
-fn trim(value: f64, decimals: usize) -> String {
+/// `value` with `decimals` digits at most, zeros at the end dropped.
+pub fn trim(value: f64, decimals: usize) -> String {
     let text = format!("{value:.decimals$}");
     if text.contains('.') {
         text.trim_end_matches('0').trim_end_matches('.').to_string()
