@@ -241,23 +241,48 @@ pub fn active_pet(
     lines
 }
 
-/// Stats a pet gives at `level`: NEU's values at level 1 and 100, interpolated linearly. Levels
-/// above 100 keep the level 100 values.
+/// Stats a pet gives at `level`: NEU's values at level 1 and 100, interpolated linearly, as NEU's
+/// `getPetLoreReplacements` does. A pet with `stats_levelling_curve` (`min:max:kind`, the Golden,
+/// Jade and Rose Dragons with `101:200:1`) gives no stats below `min` (kind 1), then counts its
+/// stats level from 1 at `min`, reaching 100 at `max`. Other pets stay at level 100 at most.
 pub fn stats_at(nums: &Value, pet_type: &str, rarity: &str, level: usize) -> Vec<(String, f64)> {
     let entry = &nums[pet_type][rarity];
     let Some(top) = entry["100"]["statNums"].as_object() else {
         return Vec::new();
     };
     let bottom = &entry["1"]["statNums"];
-    let fraction = (level.clamp(1, 100) - 1) as f64 / 99.0;
+    let (stats_level, below_curve) = match levelling_curve(entry) {
+        Some((min, _, kind)) if level < min => (1, kind == 1),
+        Some((min, max, _)) => ((level - min + 1).min(max - min + 1), false),
+        None => (level, false),
+    };
+    let fraction = (stats_level.clamp(1, 100) - 1) as f64 / 99.0;
     top.iter()
         .filter_map(|(stat, high)| {
             let high = high.as_f64()?;
             // A stat NEU lists only at level 100 starts from nothing.
             let low = bottom[stat.as_str()].as_f64().unwrap_or(0.0);
-            Some((stat.clone(), low + (high - low) * fraction))
+            let value = if below_curve {
+                0.0
+            } else {
+                low + (high - low) * fraction
+            };
+            Some((stat.clone(), value))
         })
         .collect()
+}
+
+/// `(min, max, kind)` of a pet's `stats_levelling_curve`, e.g. `101:200:1`.
+fn levelling_curve(entry: &Value) -> Option<(usize, usize, usize)> {
+    let parts = entry["stats_levelling_curve"]
+        .as_str()?
+        .split(':')
+        .map(|part| part.parse::<usize>().ok())
+        .collect::<Option<Vec<_>>>()?;
+    match parts[..] {
+        [min, max, kind] if max >= min => Some((min, max, kind)),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -327,6 +352,21 @@ mod tests {
         assert_eq!(at(100)[1].1, 20.0);
         assert_eq!(at(150)[1].1, 20.0);
         assert!(stats_at(&nums, "GUARDIAN", "EPIC", 5).is_empty());
+    }
+
+    #[test]
+    fn dragons_gain_stats_from_level_101_on() {
+        let nums = json!({"GOLDEN_DRAGON": {"LEGENDARY": {
+            "1": {"statNums": {"STRENGTH": 25.0}},
+            "100": {"statNums": {"STRENGTH": 50.0}},
+            "stats_levelling_curve": "101:200:1"
+        }}});
+        let at = |level| stats_at(&nums, "GOLDEN_DRAGON", "LEGENDARY", level)[0].1;
+        assert_eq!(at(100), 0.0);
+        assert_eq!(at(1), 0.0);
+        assert_eq!(at(101), 25.0);
+        assert_eq!(at(150), 25.0 + 25.0 * 49.0 / 99.0);
+        assert_eq!(at(200), 50.0);
     }
 
     #[test]
