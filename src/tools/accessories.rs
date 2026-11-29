@@ -29,6 +29,31 @@ const RARITY_POWER: [(&str, u64); 8] = [
     ("VERY SPECIAL", 5),
 ];
 
+/// Upgrades missing from NEU's `talisman_upgrades`: the weaker id, then the stronger one.
+const EXTRA_UPGRADES: [(&str, &str); 1] = [("PESTHUNTER_ARTIFACT", "PESTHUNTER_RELIC")];
+
+/// In the item list but not obtainable by players.
+const UNOBTAINABLE: [&str; 1] = ["ARGOFAY_TRINKET"];
+
+/// NEU's upgrade table with `EXTRA_UPGRADES` added.
+fn upgrade_table(misc: &Value) -> Value {
+    let mut table = misc["talisman_upgrades"]
+        .as_object()
+        .cloned()
+        .unwrap_or_default();
+    for (weaker, stronger) in EXTRA_UPGRADES {
+        let entry = table
+            .entry(weaker)
+            .or_insert_with(|| Value::Array(Vec::new()));
+        if let Some(list) = entry.as_array_mut()
+            && !list.iter().any(|id| id == stronger)
+        {
+            list.push(stronger.into());
+        }
+    }
+    Value::Object(table)
+}
+
 /// Tier variants that count as one accessory: the base id, then the other ids of its family.
 /// Mirrors SkyCrypt's alias table; NEU has no equivalent.
 const ALIASES: [(&str, &[&str]); 16] = [
@@ -157,7 +182,7 @@ pub async fn run(app: &App, args: &SectionArgs) -> Result<String> {
     let item_names = names(&items);
     let catalog = Catalog::new(&items, &misc);
 
-    let bag = evaluate(&talisman_bag, &item_names, &misc["talisman_upgrades"]);
+    let bag = evaluate(&talisman_bag, &item_names, &upgrade_table(&misc));
     let stored = stored_accessories(member, &catalog)?;
     let mut lines = vec![profile.header()];
     match args.section().as_deref() {
@@ -317,7 +342,7 @@ struct Catalog {
 
 impl Catalog {
     fn new(items: &Value, misc: &Value) -> Self {
-        let upgrades = &misc["talisman_upgrades"];
+        let upgrades = &upgrade_table(misc);
         let ignored: HashSet<&str> = misc["ignored_talisman"]
             .as_array()
             .into_iter()
@@ -339,7 +364,8 @@ impl Catalog {
             // Lower tiers of an upgrade chain are listed in `talisman_upgrades` as keys.
             let lower_tier = upgrades[id].is_array();
             let rift_only = item["origin"] == "RIFT" && item["rift_transferrable"] != true;
-            if ignored.contains(id) || base_of(id) != id || lower_tier || rift_only {
+            let unobtainable = rift_only || UNOBTAINABLE.contains(&id);
+            if ignored.contains(id) || base_of(id) != id || lower_tier || unobtainable {
                 continue;
             }
             // `talisman_upgrades` maps each item to every stronger one, so more entries

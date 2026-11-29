@@ -14,7 +14,7 @@ use crate::{
 
 /// (unique crafts needed, minion slots). Copied from SkyCrypt's constants: no Hypixel or NEU
 /// resource lists the slot table.
-const SLOTS: [(usize, usize); 26] = [
+const SLOTS: [(usize, usize); 23] = [
     (0, 5),
     (5, 6),
     (15, 7),
@@ -38,9 +38,6 @@ const SLOTS: [(usize, usize); 26] = [
     (600, 25),
     (650, 26),
     (700, 27),
-    (750, 28),
-    (800, 29),
-    (850, 30),
 ];
 
 /// Each claimed `minion_slots` community upgrade state adds one slot.
@@ -260,6 +257,6 @@ mod tests {
     fn slot_table_boundaries() {
         assert_eq!(slots(0), (5, Some(5)));
         assert_eq!(slots(292), (18, Some(300)));
-        assert_eq!(slots(10_000), (30, None));
+        assert_eq!(slots(10_000), (27, None));
     }
 }

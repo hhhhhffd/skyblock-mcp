@@ -82,10 +82,12 @@ fn skyblock_level(member: &Value) -> String {
 fn fairy_souls(member: &Value) -> String {
     let souls = &member["fairy_soul"];
     match souls["total_collected"].as_u64() {
-        Some(collected) => format!(
-            "Fairy souls {collected} collected, {} unspent",
-            souls["unspent_souls"].as_u64().unwrap_or(0)
-        ),
+        Some(collected) => {
+            let unspent = souls["unspent_souls"]
+                .as_u64()
+                .map_or_else(|| "no data on".to_string(), |n| n.to_string());
+            format!("Fairy souls {collected} collected, {unspent} unspent")
+        }
         None => "Fairy souls: no data".to_string(),
     }
 }

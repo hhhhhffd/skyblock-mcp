@@ -105,7 +105,12 @@ fn section_note(section: &str, member: &Value, result: &Value) -> Option<String>
         "quiver" => &bags["quiver"],
         "sacks_bag" => &bags["sacks_bag"],
         "pets" => {
-            let owned = member["pets_data"]["pets"].as_array()?.len();
+            let Some(pets) = member["pets_data"]["pets"].as_array() else {
+                return Some(
+                    "note: pet data is not available: its value is unknown, not zero".into(),
+                );
+            };
+            let owned = pets.len();
             let priced: u64 = result["types"]["pets"]["items"]
                 .as_array()?
                 .iter()

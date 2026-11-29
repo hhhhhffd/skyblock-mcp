@@ -62,9 +62,21 @@ fn render(
         ));
     }
 
+    let visible = members
+        .values()
+        .filter(|m| m["collection"].is_object())
+        .count();
+    let hidden = (visible < members.len()).then(|| {
+        format!(
+            "note: collections of only {visible} of {} members are visible, amounts may be too low",
+            members.len()
+        )
+    });
+
     if section.is_none() && query.is_none() {
         args.reject("the collections summary", &["limit", "offset"])?;
         let mut lines = vec![header.to_string()];
+        lines.extend(hidden);
         for category in CATEGORIES {
             let entries = entries(category, collections, members)?;
             let maxed = entries.iter().filter(|e| e.maxed()).count();
@@ -88,10 +100,9 @@ fn render(
         }
     }
 
-    let mut lines = vec![
-        header.to_string(),
-        format!("{} collection(s) match", matched.len()),
-    ];
+    let mut lines = vec![header.to_string()];
+    lines.extend(hidden);
+    lines.push(format!("{} collection(s) match", matched.len()));
     let rows: Vec<String> = matched.iter().map(line).collect();
     paged(&mut lines, &rows, args.offset, limit(args.limit, 50));
     Ok(finish(lines))

@@ -8,7 +8,7 @@ use std::{
 
 use anyhow::{Context, Result, anyhow, bail};
 use reqwest::StatusCode;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::cache::Cache;
 
@@ -114,11 +114,17 @@ impl Hypixel {
             .await
     }
 
-    /// `/skyblock/garden`: `{ "garden": ... }`.
+    /// `/skyblock/garden`: `{ "garden": ... }`, `null` for a profile without a Garden.
     pub async fn garden(&self, profile_id: &str, force: bool) -> Result<Arc<Value>> {
         self.gardens
-            .get(profile_id, force, || {
-                self.keyed(format!("{API}/skyblock/garden?profile={profile_id}"))
+            .get(profile_id, force, || async {
+                let url = format!("{API}/skyblock/garden?profile={profile_id}");
+                match self.keyed(url).await {
+                    Err(error) if error.to_string().contains("Hypixel API error 404") => {
+                        Ok(json!({ "garden": null }))
+                    }
+                    other => other,
+                }
             })
             .await
     }

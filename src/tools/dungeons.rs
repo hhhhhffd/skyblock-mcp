@@ -109,7 +109,7 @@ fn summary(dungeons: &Value, leveling: &Value) -> Result<Vec<String>> {
     Ok(lines)
 }
 
-/// Per-floor runs, best score and fastest S+ time of one dungeon type.
+/// Per-floor completions, best score and fastest S+ time of one dungeon type.
 fn floors(dungeon_type: &Value, prefix: &str) -> Vec<String> {
     if dungeon_type.is_null() {
         return vec!["No dungeon data".to_string()];
@@ -133,7 +133,7 @@ fn floors(dungeon_type: &Value, prefix: &str) -> Vec<String> {
                 _ => format!("{prefix}{floor}"),
             };
             format!(
-                "{name}: {} runs, best score {score}, fastest S+ {fastest}",
+                "{name}: {} completions, best score {score}, fastest S+ {fastest}",
                 num(runs)
             )
         })
@@ -172,8 +172,14 @@ mod tests {
         });
         let lines = floors(&catacombs, "F");
         assert_eq!(lines.len(), 8);
-        assert_eq!(lines[7], "F7: 2 runs, best score 280, fastest S+ 8:16");
-        assert_eq!(lines[0], "Entrance: 0 runs, best score -, fastest S+ -");
+        assert_eq!(
+            lines[7],
+            "F7: 2 completions, best score 280, fastest S+ 8:16"
+        );
+        assert_eq!(
+            lines[0],
+            "Entrance: 0 completions, best score -, fastest S+ -"
+        );
     }
 
     #[test]

@@ -104,15 +104,19 @@ pub fn levels(member: &Value, tables: &Value) -> Result<Vec<Skill>> {
     let experience = member["player_data"]["experience"]
         .as_object()
         .context("this profile has no skill experience data")?;
-    experience
-        .iter()
-        .map(|(key, xp)| {
-            let name = key
-                .strip_prefix("SKILL_")
-                .with_context(|| format!("unexpected skill key {key}"))?;
-            let xp = xp
-                .as_f64()
-                .with_context(|| format!("experience of {name} is not a number"))?;
+    let known = tables["skills"]
+        .as_object()
+        .context("skill tables have no skills")?;
+    // The API omits a skill without XP; it still counts as level 0 in the average.
+    known
+        .keys()
+        .map(|name| {
+            let xp = match experience.get(&format!("SKILL_{name}")) {
+                Some(xp) => xp
+                    .as_f64()
+                    .with_context(|| format!("experience of {name} is not a number"))?,
+                None => 0.0,
+            };
             let thresholds = hypixel_thresholds(tables, name)?;
             let cap = skill_cap(name, member, thresholds.len());
             Ok(from_xp(name, xp, &thresholds, cap))
@@ -372,15 +376,18 @@ fn fishing(member: &Value) -> Vec<String> {
         Some(kills) => format!("Sea creatures killed {}", num(kills)),
         None => "Sea creatures killed: no data".to_string(),
     };
-    vec![
+    let fished = if items.is_object() {
         format!(
             "Items fished {}: treasure {}, large treasure {}, trophy {}",
             num(amount(&items["total"])),
             num(amount(&items["treasure"])),
             num(amount(&items["large_treasure"])),
             num(amount(&items["trophy_fish"]))
-        ),
-        sea_creatures,
+        )
+    } else {
+        "Items fished: no data".to_string()
+    };
+    let trophies = if trophy.is_object() {
         format!(
             "Trophy fish caught {}: bronze {}, silver {}, gold {}, diamond {}",
             num(amount(&trophy["total_caught"])),
@@ -388,8 +395,11 @@ fn fishing(member: &Value) -> Vec<String> {
             num(by_grade("_silver")),
             num(by_grade("_gold")),
             num(by_grade("_diamond"))
-        ),
-    ]
+        )
+    } else {
+        "Trophy fish: no data".to_string()
+    };
+    vec![fished, sea_creatures, trophies]
 }
 
 /// Numeric field as a float; absent counters count as zero in the API.
