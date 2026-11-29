@@ -5,6 +5,9 @@ pub fn to_text(html: &str) -> String {
     let mut out = String::with_capacity(html.len() / 4);
     let mut rest = html;
     let mut math = Math::default();
+    let mut tables = Tables::default();
+    // The title of the open link and where its text starts.
+    let mut link: Option<(String, usize)> = None;
     while let Some(start) = rest.find('<') {
         push_text(&mut out, &rest[..start]);
         rest = &rest[start..];
@@ -51,6 +54,14 @@ pub fn to_text(html: &str) -> String {
                     continue;
                 }
             }
+            if name == "a" {
+                if !closes {
+                    link = attribute(tag, "title").map(|title| (title, out.len()));
+                } else if let Some((title, from)) = link.take() {
+                    name_icon(&mut out, from, &title);
+                }
+            }
+            tables.tag(&name, closes, &mut out);
             match name.as_str() {
                 "h2" | "h3" | "h4" | "h5" | "h6" => {
                     let marks = "=".repeat(usize::from(name.as_bytes()[1] - b'0'));
@@ -60,29 +71,143 @@ pub fn to_text(html: &str) -> String {
                         out.push_str(&format!("\n{marks} "));
                     }
                 }
-                "tr" | "p" | "div" | "ul" | "table" | "br" => out.push('\n'),
-                "li" if !closes => out.push_str("\n* "),
-                "td" | "th" if !closes => out.push_str(" | "),
+                "tr" | "table" => out.push('\n'),
+                // A table cell stays on its row's line.
+                "p" | "div" | "ul" | "br" => out.push(if tables.in_cell() { ' ' } else { '\n' }),
+                "li" if !closes => out.push_str(if tables.in_cell() { " * " } else { "\n* " }),
                 _ => {}
             }
         }
         rest = &rest[end + closing.len()..];
     }
     push_text(&mut out, rest);
-    // Empty table cells and blank lines carry nothing.
-    out.lines()
+    let lines = out
+        .lines()
         .map(|line| {
+            let line: String = line.chars().filter(|c| !is_icon(*c)).collect();
             let line = line.split_whitespace().collect::<Vec<_>>().join(" ");
             let cells: Vec<&str> = line
                 .split('|')
                 .map(str::trim)
                 .filter(|c| !c.is_empty())
                 .collect();
-            cells.join(" | ")
+            // A row of empty cells alone carries nothing.
+            if cells.iter().all(|c| *c == EMPTY_CELL) {
+                String::new()
+            } else {
+                cells.join(" | ")
+            }
         })
         .filter(|line| !line.is_empty())
-        .collect::<Vec<_>>()
-        .join("\n")
+        .collect();
+    sort_levels(lines).join("\n")
+}
+
+/// Marks a table cell without text, so that the later cells keep their columns.
+const EMPTY_CELL: &str = "-";
+
+/// The open tables, innermost last: where the text of the open cell starts in each.
+#[derive(Default)]
+struct Tables {
+    open: Vec<Option<usize>>,
+}
+
+impl Tables {
+    fn tag(&mut self, name: &str, closes: bool, out: &mut String) {
+        match name {
+            "table" if !closes => self.open.push(None),
+            "table" => {
+                self.end_cell(out);
+                self.open.pop();
+            }
+            "tr" => self.end_cell(out),
+            "td" | "th" => {
+                self.end_cell(out);
+                if !closes {
+                    out.push_str(" | ");
+                    if let Some(cell) = self.open.last_mut() {
+                        *cell = Some(out.len());
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn end_cell(&mut self, out: &mut String) {
+        if let Some(from) = self.open.last_mut().and_then(Option::take)
+            && out[from..].chars().all(|c| c.is_whitespace() || is_icon(c))
+        {
+            out.push_str(EMPTY_CELL);
+        }
+    }
+
+    fn in_cell(&self) -> bool {
+        self.open.last().is_some_and(Option::is_some)
+    }
+}
+
+/// The game's icon glyphs live in the private use area and mean nothing as text.
+fn is_icon(c: char) -> bool {
+    ('\u{E000}'..='\u{F8FF}').contains(&c)
+}
+
+/// A link showing only an icon (a stat symbol) is replaced by the name it links to.
+fn name_icon(out: &mut String, from: usize, title: &str) {
+    let text = &out[from..];
+    if text.chars().any(is_icon) && text.chars().all(|c| c.is_whitespace() || is_icon(c)) {
+        out.truncate(from);
+        out.push_str(title);
+    }
+}
+
+/// Level rewards are drawn as a winding path over an inventory grid, so their tooltips come out of
+/// order: puts each run of consecutive "<name> Level <roman>: ..." lines in level order.
+fn sort_levels(mut lines: Vec<String>) -> Vec<String> {
+    let mut start = 0;
+    while start < lines.len() {
+        let Some(name) = level_of(&lines[start]).map(|(name, _)| name.to_string()) else {
+            start += 1;
+            continue;
+        };
+        let length = lines[start..]
+            .iter()
+            .take_while(|line| level_of(line).is_some_and(|(other, _)| other == name))
+            .count();
+        lines[start..start + length]
+            .sort_by_cached_key(|line| level_of(line).map(|(_, level)| level));
+        start += length;
+    }
+    lines
+}
+
+/// `"Combat Level IX: ..."` -> `("Combat", 9)`.
+fn level_of(line: &str) -> Option<(&str, u32)> {
+    let (head, _) = line.split_once(':')?;
+    let (name, numeral) = head.split_once(" Level ")?;
+    Some((name, roman(numeral)?))
+}
+
+/// The value of a Roman numeral below 90.
+fn roman(numeral: &str) -> Option<u32> {
+    let mut total = 0;
+    let mut previous = 0;
+    for c in numeral.chars().rev() {
+        let value = match c {
+            'I' => 1,
+            'V' => 5,
+            'X' => 10,
+            'L' => 50,
+            _ => return None,
+        };
+        if value < previous {
+            total -= value;
+        } else {
+            total += value;
+            previous = value;
+        }
+    }
+    (total > 0).then_some(total)
 }
 
 /// The first tag of `html`, without the angle brackets' content after it.
@@ -230,6 +355,28 @@ mod tests {
         assert_eq!(to_text(slot), "Level IX: Rewards: +5 XP");
         let stars = r#"<span class="color-gold">✪</span><span class="x color-gray">✪✪</span>"#;
         assert_eq!(to_text(stars), "✪☆☆");
+    }
+
+    #[test]
+    fn keeps_table_cells_in_their_columns() {
+        let table = "<table><tr><th>Floor</th><th>Combat</th><th>Catacombs</th></tr>\n<tr><th>I\n<p><img/></p>\n</th><td><span class=\"blankCell\"></span>\n</td><td>1\n</td></tr><tr><td></td></tr></table>";
+        assert_eq!(to_text(table), "Floor | Combat | Catacombs\nI | - | 1");
+        let stats = "<table><tr><td>+0.5 <a title=\"Crit Chance\"><span>&#xe02c;</span></a><p>+1 <a title=\"Den\">&#xe067; Den</a></p></td></tr></table>";
+        assert_eq!(to_text(stats), "+0.5 Crit Chance +1 Den");
+    }
+
+    #[test]
+    fn orders_level_tooltips() {
+        let slot = |level: &str| {
+            format!(
+                "<span data-minetip-title=\"Combat Level {level}\" data-minetip-text=\"x\"></span>"
+            )
+        };
+        let html: String = ["IX", "XVIII", "I", "XL"].map(slot).concat();
+        assert_eq!(
+            to_text(&html),
+            "Combat Level I: x\nCombat Level IX: x\nCombat Level XVIII: x\nCombat Level XL: x"
+        );
     }
 
     #[test]
