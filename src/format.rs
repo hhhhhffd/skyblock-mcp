@@ -36,6 +36,17 @@ pub fn finish_up_to(lines: Vec<String>, max: usize) -> String {
 /// Appends up to `count` of `rows` starting at `offset`, as many as fit the size limit, and says
 /// where to continue whenever rows remain.
 pub fn paged(lines: &mut Vec<String>, rows: &[String], offset: usize, count: usize) {
+    paged_up_to(lines, rows, offset, count, MAX_OUTPUT_BYTES);
+}
+
+/// Like `paged`, for answers with their own size limit.
+pub fn paged_up_to(
+    lines: &mut Vec<String>,
+    rows: &[String],
+    offset: usize,
+    count: usize,
+    max_bytes: usize,
+) {
     if offset >= rows.len() {
         if offset > 0 {
             lines.push(format!(
@@ -50,7 +61,7 @@ pub fn paged(lines: &mut Vec<String>, rows: &[String], offset: usize, count: usi
     for row in rows.iter().skip(offset).take(count) {
         size += row.len() + 1;
         // Always show one row, so that paging makes progress.
-        if end > offset && size > MAX_OUTPUT_BYTES - MARKER_RESERVE {
+        if end > offset && size > max_bytes - MARKER_RESERVE {
             break;
         }
         lines.push(row.clone());

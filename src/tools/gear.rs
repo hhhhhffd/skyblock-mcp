@@ -12,7 +12,7 @@ use serde_json::Value;
 use crate::{
     App,
     args::{GearArgs, limit},
-    format::{finish, finish_up_to, matches, paged, title, trim},
+    format::{finish, finish_up_to, matches, paged, paged_up_to, title, trim},
     inventory::{
         Item, backpack_label, decode_container, enchant_name, floor_name, floor_tier, without_stars,
     },
@@ -48,7 +48,7 @@ const DEFAULT_LIST_LIMIT: usize = 10;
 const DEFAULT_WARDROBE_LIMIT: usize = 20;
 const POTATO_BOOKS_MAX: u32 = 15;
 const MAX_QUALITY: u32 = 50;
-/// Size of the gear overview, larger than the other tools' answers.
+/// Size of the gear overview and wardrobe, larger than the other tools' answers.
 const OVERVIEW_BYTES: usize = 10 * 1024;
 /// Room kept in the overview for the list of other armor, after the worn gear and weapons.
 const OTHER_ARMOR_BYTES: usize = 2048;
@@ -100,7 +100,7 @@ pub async fn run(app: &App, args: &GearArgs) -> Result<String> {
             bail!("unknown gear section '{other}', use one of: armor, equipment, weapons, wardrobe")
         }
     }
-    Ok(if overview {
+    Ok(if overview || section.as_deref() == Some("wardrobe") {
         finish_up_to(lines, OVERVIEW_BYTES)
     } else {
         finish(lines)
@@ -312,8 +312,11 @@ fn armor_base(id: &str) -> Option<&str> {
         .find_map(|piece| id.strip_suffix(piece)?.strip_suffix('_'))
 }
 
+/// Told by the rarity line: goggles and masks are helmets whose ids do not say so.
 fn is_armor(item: &Item) -> bool {
-    armor_base(&item.id).is_some()
+    item.lore
+        .last()
+        .is_some_and(|line| ARMOR_PIECES.iter().any(|piece| line.contains(piece)))
 }
 
 /// Armor and weapons take potato books; other equipment does not.
@@ -434,10 +437,12 @@ fn listing(
     let armor = in_container("worn armor", &member["inventory"]["inv_armor"])?.unwrap_or_default();
     let equipment = in_container("worn equipment", &member["inventory"]["equipment_contents"])?
         .unwrap_or_default();
-    lines.push("Armor:".into());
-    push_worn(lines, &armor, filter);
-    lines.push("Equipment:".into());
-    push_worn(lines, &equipment, filter);
+    for (heading, worn) in [("Armor (worn):", &armor), ("Equipment (worn):", &equipment)] {
+        if worn.iter().any(|p| filter.accepts(&p.item)) {
+            lines.push(heading.into());
+            push_worn(lines, worn, filter);
+        }
+    }
 
     let stored = storage(member)?;
     if stored.is_none() {
@@ -773,7 +778,11 @@ fn collapse(items: &[&Item]) -> Vec<String> {
             } else {
                 format!("ench {fewest}-{most}")
             };
-            format!("{name} x{count} | {} | {enchants}", state(first))
+            let mut row = format!("{name} x{count} | {} | {enchants}", state(first));
+            if let (1, Some(reference)) = (count, first.short_ref()) {
+                row.push_str(&format!(" | #{reference}"));
+            }
+            row
         })
         .collect()
 }
@@ -786,13 +795,41 @@ fn same_state(a: &Item, b: &Item) -> bool {
         && a.floor_tier == b.floor_tier
 }
 
-/// One saved set's pieces: collapsed rows, then their total.
+/// `Name ★5 recomb #ref`, with only the upgrades the piece has.
+fn tag(item: &Item) -> String {
+    let mut text = if item.stars > 0 {
+        format!("{} ★{}", without_stars(name_of(item)), item.stars)
+    } else {
+        name_of(item).to_string()
+    };
+    if item.recombobulated {
+        text.push_str(" recomb");
+    }
+    if let Some(reference) = item.short_ref() {
+        text.push_str(&format!(" #{reference}"));
+    }
+    text
+}
+
+/// One saved set's pieces, then their total. Armor is collapsed by set; equipment pieces, which
+/// have few upgrades, share one line.
 fn set_lines(kind: &str, items: &[&Item]) -> Vec<String> {
     if items.is_empty() {
         return vec![format!("  {kind}: none")];
     }
+    let rows = if items.iter().any(|item| is_armor(item)) {
+        collapse(items)
+    } else {
+        vec![
+            items
+                .iter()
+                .map(|item| tag(item))
+                .collect::<Vec<_>>()
+                .join(", "),
+        ]
+    };
     let mut lines = Vec::new();
-    for (i, row) in collapse(items).into_iter().enumerate() {
+    for (i, row) in rows.into_iter().enumerate() {
         let lead = if i == 0 {
             format!("  {kind}: ")
         } else {
@@ -888,11 +925,12 @@ fn wardrobe(
     });
     lines.push(format!("{} wardrobe entries", entries.len()));
     let rows: Vec<String> = entries.into_iter().map(|(body, _)| body).collect();
-    paged(
+    paged_up_to(
         lines,
         &rows,
         args.offset,
         limit(args.limit, DEFAULT_WARDROBE_LIMIT),
+        OVERVIEW_BYTES,
     );
     Ok(())
 }
@@ -994,6 +1032,7 @@ mod tests {
     #[test]
     fn shows_books_for_armor_and_quality_with_floor() {
         let helmet = Item {
+            lore: vec!["LEGENDARY HELMET".into()],
             id: "SUPERIOR_DRAGON_HELMET".into(),
             name: "Superior Dragon Helmet".into(),
             quality: Some(50),
@@ -1018,6 +1057,10 @@ mod tests {
         let piece = |id: &str, stars: u32, enchants: usize| Item {
             id: id.into(),
             name: id.into(),
+            lore: vec![format!(
+                "LEGENDARY {}",
+                id.rsplit('_').next().unwrap_or_default()
+            )],
             stars,
             recombobulated: true,
             enchantments: vec![("growth".into(), 1); enchants],
@@ -1032,6 +1075,22 @@ mod tests {
                 "Superior Dragon x2 | ★5 | books 0/15 | recomb | ench 2-3",
                 "Superior Dragon x1 | ★0 | books 0/15 | recomb | ench 0"
             ]
+        );
+    }
+
+    #[test]
+    fn tells_armor_by_the_rarity_line_and_refs_single_pieces() {
+        let goggles = Item {
+            id: "WITHER_GOGGLES".into(),
+            name: "Wither Goggles".into(),
+            lore: vec!["EPIC DUNGEON HELMET".into()],
+            uuid: Some("0123456789abcdef".into()),
+            ..Default::default()
+        };
+        assert!(is_armor(&goggles) && takes_books(&goggles));
+        assert_eq!(
+            collapse(&[&goggles]),
+            ["Wither Goggles x1 | ★0 | books 0/15 | no recomb | ench 0 | #89abcdef"]
         );
     }
 
