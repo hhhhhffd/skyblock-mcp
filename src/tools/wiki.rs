@@ -5,7 +5,7 @@ use serde_json::Value;
 
 use crate::{
     App,
-    args::{WikiPageArgs, WikiSearchArgs, limit, required},
+    args::{WikiPageArgs, WikiSearchArgs, check_text, limit},
     format::{finish, strip_codes},
     html,
 };
@@ -17,7 +17,7 @@ const PAGE_BYTES: usize = 3900;
 const WRAP_AT: usize = 400;
 
 pub async fn search(app: &App, args: &WikiSearchArgs) -> Result<String> {
-    required("query", &args.query, r#"{"query": "minion"}"#)?;
+    check_text("query", &args.query, r#"{"query": "minion"}"#)?;
     let count = limit(args.limit, 8).to_string();
     let offset = args.offset.to_string();
     let body = api(
@@ -35,7 +35,7 @@ pub async fn search(app: &App, args: &WikiSearchArgs) -> Result<String> {
 }
 
 pub async fn page(app: &App, args: &WikiPageArgs) -> Result<String> {
-    required("title", &args.title, r#"{"title": "Minions"}"#)?;
+    check_text("title", &args.title, r#"{"title": "Minions"}"#)?;
     if !args.rendered {
         let out = read_page(app, args, false).await?;
         // Text pulled in from subpages shows only as `{{/Name}}` unless rendered.

@@ -7,13 +7,13 @@ use serde_json::Value;
 
 use crate::{
     App,
-    args::{SearchArgs, limit, required},
+    args::{SearchArgs, check_text, limit},
     format::{finish, matches, num, paged, squash, strip_codes, title},
     tools::slang::{self, Market},
 };
 
 pub async fn run(app: &App, args: &SearchArgs) -> Result<String> {
-    required("query", &args.query, r#"{"query": "enchanted diamond"}"#)?;
+    check_text("query", &args.query, r#"{"query": "enchanted diamond"}"#)?;
     let data = app.hypixel.items(args.force).await?;
     if squash(&args.query).is_empty() {
         bail!("query must not be empty");

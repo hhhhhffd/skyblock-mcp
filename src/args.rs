@@ -211,12 +211,31 @@ pub struct AuctionArgs {
     pub force: bool,
 }
 
-/// Errors on a required text argument that is missing or blank, saying what to pass.
-pub fn required(field: &str, value: &str, example: &str) -> Result<()> {
+/// Checks a required text argument: it must be present and written in Latin letters.
+pub fn check_text(field: &str, value: &str, example: &str) -> Result<()> {
     if value.trim().is_empty() {
         bail!("{field} is required, pass e.g. {example}");
     }
+    latin(field, value)
+}
+
+/// Errors on text with letters outside the Latin alphabet. Item names, wiki pages and slang are in
+/// English, so such text can only match nothing. Digits, symbols and accented Latin letters are fine.
+pub fn latin(field: &str, text: &str) -> Result<()> {
+    if text.chars().any(|c| c.is_alphabetic() && !is_latin(c)) {
+        bail!(
+            "{field} must be written in Latin letters: item names, wiki pages and slang are in English, other scripts are not understood"
+        );
+    }
     Ok(())
+}
+
+fn is_latin(c: char) -> bool {
+    c.is_ascii_alphabetic()
+        || matches!(
+            c,
+            '\u{00AA}' | '\u{00BA}' | '\u{00C0}'..='\u{024F}' | '\u{1E00}'..='\u{1EFF}'
+        )
 }
 
 /// Result count for list tools: `limit` clamped to 1..=50.
@@ -233,15 +252,25 @@ mod tests {
     const EXAMPLE: &str = r#"{"query": "enchanted diamond"}"#;
 
     #[test]
+    fn rejects_letters_outside_the_latin_alphabet() {
+        assert!(latin("query", "сахар").is_err());
+        assert!(latin("query", "sugar, эдраг").is_err());
+        assert!(latin("query", "エンダー").is_err());
+        assert!(latin("query", "enchanted sugar").is_ok());
+        assert!(latin("query", "Crème brûlée 3 ✪✪ & sugar!").is_ok());
+        assert!(check_text("query", "сахар", EXAMPLE).is_err());
+    }
+
+    #[test]
     fn missing_or_blank_text_says_what_to_pass() {
         let args: SearchArgs = serde_json::from_value(json!({})).unwrap();
-        let err = required("query", &args.query, EXAMPLE).unwrap_err();
+        let err = check_text("query", &args.query, EXAMPLE).unwrap_err();
         assert_eq!(
             err.to_string(),
             r#"query is required, pass e.g. {"query": "enchanted diamond"}"#
         );
-        assert!(required("query", "   ", EXAMPLE).is_err());
-        assert!(required("query", "sugar", EXAMPLE).is_ok());
+        assert!(check_text("query", "   ", EXAMPLE).is_err());
+        assert!(check_text("query", "sugar", EXAMPLE).is_ok());
     }
 
     #[test]

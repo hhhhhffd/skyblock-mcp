@@ -254,6 +254,7 @@ async fn prepare_query(app: &App, args: &mut Option<String>) -> anyhow::Result<O
     else {
         return Ok(None);
     };
+    crate::args::latin("query", &query)?;
     if format::squash(&query).is_empty() {
         anyhow::bail!("query needs at least one letter or digit");
     }

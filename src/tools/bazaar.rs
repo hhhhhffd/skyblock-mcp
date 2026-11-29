@@ -7,14 +7,14 @@ use serde_json::{Map, Value};
 
 use crate::{
     App,
-    args::{SearchArgs, limit, required},
+    args::{SearchArgs, check_text, limit},
     format::{finish, matches, num, paged, squash, title},
     inventory::enchant_name,
     tools::slang::{self, Market},
 };
 
 pub async fn run(app: &App, args: &SearchArgs) -> Result<String> {
-    required("query", &args.query, r#"{"query": "enchanted diamond"}"#)?;
+    check_text("query", &args.query, r#"{"query": "enchanted diamond"}"#)?;
     let data = app.hypixel.bazaar(args.force).await?;
     let items = app.hypixel.items(false).await?;
     if squash(&args.query).is_empty() {
