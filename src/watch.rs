@@ -45,8 +45,8 @@ const POLL: Duration = Duration::from_secs(60);
 /// running late does not miss it.
 const LATE: i64 = 120;
 const KEEP_ALIVE: Duration = Duration::from_secs(25);
-const WATCHES_FILE: &str = "watches.json";
-const EVENTS_FILE: &str = "events.json";
+/// Watches, their ids and the events, in one file so that a change is saved as a whole.
+const STATE_FILE: &str = "watch_state.json";
 
 /// A condition to watch and what it remembers between checks.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -157,19 +157,7 @@ pub struct Event {
     pub text: String,
 }
 
-#[derive(Default, Serialize, Deserialize)]
-struct WatchFile {
-    next_id: u64,
-    watches: Vec<Watch>,
-}
-
-#[derive(Default, Serialize, Deserialize)]
-struct EventFile {
-    next_id: u64,
-    events: VecDeque<Event>,
-}
-
-#[derive(Clone)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 struct State {
     watches: Vec<Watch>,
     next_watch_id: u64,
@@ -194,32 +182,31 @@ impl Watches {
     pub fn load(dir: PathBuf) -> Result<Self> {
         fs::create_dir_all(&dir)
             .with_context(|| format!("cannot create DATA_DIR {}", dir.display()))?;
-        let watches: WatchFile = read_json(&dir.join(WATCHES_FILE))?;
-        let events: EventFile = read_json(&dir.join(EVENTS_FILE))?;
+        let saved: State = read_json(&dir.join(STATE_FILE))?;
         // Ids start at 1 (`Last-Event-ID: 0` replays everything) and never go back, even if the
         // saved counter was behind the saved records.
-        let next_watch_id = watches
+        let next_watch_id = saved
             .watches
             .iter()
             .map(|w| w.id + 1)
             .max()
             .unwrap_or(1)
-            .max(watches.next_id)
+            .max(saved.next_watch_id)
             .max(1);
-        let next_event_id = events
+        let next_event_id = saved
             .events
             .iter()
             .map(|e| e.id + 1)
             .max()
             .unwrap_or(1)
-            .max(events.next_id)
+            .max(saved.next_event_id)
             .max(1);
         Ok(Self {
             dir,
             state: Mutex::new(State {
-                watches: watches.watches,
+                watches: saved.watches,
                 next_watch_id,
-                events: events.events,
+                events: saved.events,
                 next_event_id,
             }),
             notify: Arc::new(Notify::new()),
@@ -246,20 +233,7 @@ impl Watches {
     }
 
     fn persist(&self, state: &State) -> Result<()> {
-        write_json(
-            &self.dir.join(WATCHES_FILE),
-            &WatchFile {
-                next_id: state.next_watch_id,
-                watches: state.watches.clone(),
-            },
-        )?;
-        write_json(
-            &self.dir.join(EVENTS_FILE),
-            &EventFile {
-                next_id: state.next_event_id,
-                events: state.events.clone(),
-            },
-        )
+        write_json(&self.dir.join(STATE_FILE), state)
     }
 
     /// The watches that have not expired at `now`.
@@ -1010,6 +984,21 @@ mod tests {
         let _ = fs::remove_dir_all(dir);
     }
 
+    #[test]
+    fn a_fired_one_shot_and_its_event_are_saved_together() {
+        let dir = scratch_dir("one-shot");
+        let hub = Watches::load(dir.clone()).unwrap();
+        let id = hub.add(NOW, event_watch(false)).unwrap();
+        hub.finish(event_watch_with(id, false), &["once".into()], NOW)
+            .unwrap();
+        drop(hub);
+
+        let hub = Watches::load(dir.clone()).unwrap();
+        assert!(hub.active(NOW).is_empty());
+        assert_eq!(hub.event_after(0).unwrap().text, "once");
+        let _ = fs::remove_dir_all(dir);
+    }
+
     fn event_watch_with(id: u64, repeat: bool) -> Watch {
         Watch {
             id,
@@ -1021,11 +1010,11 @@ mod tests {
     fn corrupt_state_is_an_error_naming_the_file() {
         let dir = scratch_dir("corrupt");
         fs::create_dir_all(&dir).unwrap();
-        fs::write(dir.join(WATCHES_FILE), b"{not json").unwrap();
+        fs::write(dir.join(STATE_FILE), b"{not json").unwrap();
         let error = Watches::load(dir.clone())
             .err()
             .expect("corrupt file must fail");
-        assert!(format!("{error:#}").contains(WATCHES_FILE));
+        assert!(format!("{error:#}").contains(STATE_FILE));
         let _ = fs::remove_dir_all(dir);
     }
 
