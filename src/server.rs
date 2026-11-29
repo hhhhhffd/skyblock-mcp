@@ -11,7 +11,7 @@ use rmcp::{
 
 use crate::{
     App,
-    args::{GuideArgs, PlayerArgs, SearchArgs, SectionArgs},
+    args::{GuideArgs, PlayerArgs, SearchArgs, SectionArgs, WikiPageArgs, WikiSearchArgs},
     tools,
 };
 
@@ -153,6 +153,22 @@ impl SkyblockServer {
     )]
     async fn item(&self, Parameters(args): Parameters<SearchArgs>) -> CallToolResult {
         respond(tools::item::run(&self.app, &args).await)
+    }
+
+    #[tool(
+        description = "Search the SkyBlock wiki for pages: mechanics, items, mobs, recipes, updates.",
+        annotations(read_only_hint = true)
+    )]
+    async fn wiki_search(&self, Parameters(args): Parameters<WikiSearchArgs>) -> CallToolResult {
+        respond(tools::wiki::search(&self.app, &args).await)
+    }
+
+    #[tool(
+        description = "Read a SkyBlock wiki page (wikitext). Long pages: pass section, or offset to continue.",
+        annotations(read_only_hint = true)
+    )]
+    async fn wiki_page(&self, Parameters(args): Parameters<WikiPageArgs>) -> CallToolResult {
+        respond(tools::wiki::page(&self.app, &args).await)
     }
 }
 

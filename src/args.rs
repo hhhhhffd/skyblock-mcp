@@ -49,8 +49,30 @@ pub struct SearchArgs {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct WikiSearchArgs {
+    /// Words to search for.
+    pub query: String,
+    /// Maximum results (default 8, max 50).
+    pub limit: Option<usize>,
+    /// Results to skip.
+    #[serde(default)]
+    pub offset: usize,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct WikiPageArgs {
+    /// Page title, as returned by wiki_search.
+    pub title: String,
+    /// Section heading to read. Omit for the page start and the section list.
+    pub section: Option<String>,
+    /// Lines to skip, to continue a cut-off answer.
+    #[serde(default)]
+    pub offset: usize,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct GuideArgs {
-    /// "overview", "profile", "market" or "context". Omit for the topic list and basics.
+    /// "overview", "profile", "market", "wiki" or "context". Omit for the topic list and basics.
     pub topic: Option<String>,
 }
 

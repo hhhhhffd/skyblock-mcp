@@ -12,4 +12,5 @@ Profile (take `player`, `profile`, `force`):
 - misc [section: essence|kills|crimson|rift|bestiary]
 - networth [section: category name]
 Market: bazaar, auctions, item (all need `query`).
-Other topics: guide topic=profile | market | context
+Wiki: wiki_search(query), wiki_page(title)
+Other topics: guide topic=profile | market | wiki | context
