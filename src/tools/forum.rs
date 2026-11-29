@@ -79,7 +79,11 @@ async fn run_search(app: &App, args: &ForumSearchArgs, query: &str, page: u32) -
             if args.newest { "date" } else { "relevance" }.to_string(),
         ),
     ];
-    if !args.full_text {
+    if args.full_text {
+        // One result per thread: listed by post, one thread fills page after page.
+        form.push(("search_type".to_string(), "post".to_string()));
+        form.push(("grouped".to_string(), "1".to_string()));
+    } else {
         form.push(("c[title_only]".to_string(), "1".to_string()));
     }
     for (index, section) in SECTIONS.iter().enumerate() {
@@ -250,7 +254,7 @@ fn render_search(document: &str, query: &str, page: u32, offset: usize) -> Resul
         selector(".contentRow-title a"),
         selector(".contentRow-snippet"),
     );
-    // Full text search lists every matching post: keep the first of each thread.
+    // Should a thread still be listed twice, keep the first of its results.
     let mut threads = HashSet::new();
     let rows: Vec<String> = document
         .select(&selector("li.block-row"))
