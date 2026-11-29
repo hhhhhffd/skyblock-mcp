@@ -124,31 +124,41 @@ fn push_items(lines: &mut Vec<String>, items: &[&Item], detailed: bool) {
     if detailed {
         lines.extend(items.iter().flat_map(|item| details(item)));
     } else {
-        let rows = items.iter().map(|item| (describe(item), item.count));
-        lines.extend(counted(rows).into_iter().map(|(row, count)| match count {
-            0 | 1 => format!("- {row}"),
-            _ => format!("- {row} x{count}"),
-        }));
+        let rows = items
+            .iter()
+            .map(|item| (identity(item), format!("- {}", describe(item)), item.count));
+        lines.extend(counted(rows));
     }
     if items.is_empty() {
         lines.push("- none".into());
     }
 }
 
-/// Joins identical rows, adding up their item counts, in first-seen order.
-fn counted(rows: impl Iterator<Item = (String, u32)>) -> Vec<(String, u32)> {
+/// Everything that tells two items apart; the short row leaves much of it out.
+fn identity(item: &Item) -> String {
+    details(item).join("\n")
+}
+
+/// Joins rows of one identity, in first-seen order, adding the item count to rows holding several.
+fn counted(rows: impl Iterator<Item = (String, String, u32)>) -> Vec<String> {
     let mut joined: Vec<(String, u32)> = Vec::new();
     let mut seen: HashMap<String, usize> = HashMap::new();
-    for (row, count) in rows {
-        match seen.get(&row) {
+    for (identity, row, count) in rows {
+        match seen.get(&identity) {
             Some(&at) => joined[at].1 += count,
             None => {
-                seen.insert(row.clone(), joined.len());
+                seen.insert(identity, joined.len());
                 joined.push((row, count));
             }
         }
     }
     joined
+        .into_iter()
+        .map(|(row, count)| match count {
+            0 | 1 => row,
+            _ => format!("{row} x{count}"),
+        })
+        .collect()
 }
 
 /// Everything applied to an item, to compare it with market listings.
@@ -277,21 +287,14 @@ fn storage(member: &Value) -> Result<Option<Vec<(String, Item)>>> {
 
 /// One row per distinct item and place, identical stacks joined.
 fn stored_rows(found: &[(String, Item)], detailed: bool) -> Vec<String> {
-    let rows = found.iter().map(|(location, item)| {
+    counted(found.iter().map(|(location, item)| {
         let row = if detailed {
             format!("{}\n  in {location}", details(item).join("\n"))
         } else {
             format!("- {} ({location})", describe(item))
         };
-        (row, item.count)
-    });
-    counted(rows)
-        .into_iter()
-        .map(|(row, count)| match count {
-            0 | 1 => row,
-            _ => format!("{row} x{count}"),
-        })
-        .collect()
+        (format!("{location}\n{}", identity(item)), row, item.count)
+    }))
 }
 
 /// Appends `heading` with the number of rows, then the requested page of them.
@@ -303,7 +306,14 @@ fn push_stored(
 ) {
     let detailed = args.query().is_some() && found.len() <= DETAILED_MATCHES;
     let rows = stored_rows(found, detailed);
-    lines.push(heading(rows.len()));
+    let mut head = heading(found.len());
+    if rows.len() < found.len() {
+        head.push_str(&format!(
+            ", identical ones joined into {} row(s)",
+            rows.len()
+        ));
+    }
+    lines.push(head);
     // Nothing stored needs no note about the offset, which may still apply to nothing else.
     if !rows.is_empty() {
         paged(lines, &rows, args.offset, limit(args.limit, 10));
@@ -504,6 +514,24 @@ mod tests {
         assert_eq!(
             describe(&item),
             "Heroic Hyperion | [LEGENDARY] | stars 2 | reforge Heroic | Sharpness 7, Ultimate Wise 5, Growth 4 (+1)"
+        );
+    }
+
+    #[test]
+    fn joins_only_identical_items() {
+        let sword = |upgrades: &[&str]| {
+            let item = Item {
+                name: "Hyperion".into(),
+                count: 1,
+                upgrades: upgrades.iter().map(|u| u.to_string()).collect(),
+                ..Default::default()
+            };
+            ("inventory".to_string(), item)
+        };
+        let found = [sword(&[]), sword(&["recomb"]), sword(&[])];
+        assert_eq!(
+            stored_rows(&found, false),
+            ["- Hyperion (inventory) x2", "- Hyperion (inventory)"]
         );
     }
 
