@@ -502,7 +502,12 @@ pub async fn check(app: &Arc<App>, tick: &Tick, watch: &mut Watch, now: i64) -> 
             side,
             price,
             amount,
-        } => check_bazaar(app, tick, watch, product, name, *side, *price, *amount).await,
+        } => {
+            let data = tick
+                .value("bazaar".into(), app.hypixel.bazaar(false))
+                .await?;
+            check_bazaar(&data, watch, product, name, *side, *price, *amount)
+        }
         Target::Auction { args, max_price } => {
             check_auction(app, tick, watch, args, *max_price, now).await
         }
@@ -519,9 +524,9 @@ pub async fn check(app: &Arc<App>, tick: &Tick, watch: &mut Watch, now: i64) -> 
     }
 }
 
-async fn check_bazaar(
-    app: &App,
-    tick: &Tick,
+/// `data` is the bazaar response of this tick.
+fn check_bazaar(
+    data: &Value,
     watch: &mut Watch,
     product: &str,
     name: &str,
@@ -529,9 +534,6 @@ async fn check_bazaar(
     price: f64,
     amount: u64,
 ) -> Result<Checked> {
-    let data = tick
-        .value("bazaar".into(), app.hypixel.bazaar(false))
-        .await?;
     let product_data = data["products"]
         .get(product)
         .with_context(|| format!("{name} is not in the bazaar response"))?;

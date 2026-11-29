@@ -231,7 +231,7 @@ async fn auction_target(app: &Arc<App>, args: &WatchArgs, now: i64) -> Result<Ta
     let listings = &bin.listings;
     let now_ms = now as u64 * 1000;
     let Some(located) = slang::locate(app, item, |query| {
-        auctions::is_named(&listings, args.rarity.as_deref(), query, now_ms).then_some(())
+        auctions::is_named(listings, args.rarity.as_deref(), query, now_ms).then_some(())
     })
     .await?
     else {
