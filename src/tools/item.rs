@@ -20,10 +20,22 @@ pub async fn run(app: &App, args: &SearchArgs) -> Result<String> {
     let all = data["items"]
         .as_array()
         .context("items response has no items")?;
-    slang::search(app, Market::Items, &args.query, |query| {
+    let found = slang::search(app, Market::Items, &args.query, |query| {
         render(all, query, args)
     })
-    .await
+    .await;
+    // The note is an extra: failing to build it must not hide the search result.
+    let note = slang::pet_note(app, &args.query)
+        .await
+        .unwrap_or_else(|error| {
+            tracing::warn!(error = format!("{error:#}"), "pet lookup failed");
+            None
+        });
+    match (note, found) {
+        (Some(note), Ok(out)) => Ok(format!("{note}\n{out}")),
+        (Some(note), Err(_)) => Ok(note),
+        (None, found) => found,
+    }
 }
 
 /// Item id to display name, from the items resource.

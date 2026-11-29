@@ -1,12 +1,13 @@
 //! Resolving player slang, and searches that understand it.
 
 use anyhow::{Result, bail};
+use serde_json::Value;
 
 use crate::{
     App,
-    format::{check_length, matches, squash},
+    format::{check_length, matches, squash, title},
     slang::{Glossary, distance},
-    tools::{item, wiki},
+    tools::{auctions::split_rarity, item, wiki},
 };
 
 /// The `slang` tool: what a word or abbreviation means.
@@ -16,7 +17,10 @@ pub async fn run(app: &App, query: &str) -> Result<String> {
         bail!("query must not be empty");
     }
     check_length("query", query)?;
-    let glossary = Glossary::load(&app.config.data_dir).await?;
+    let glossary = with_item_names(app, Glossary::load(&app.config.data_dir).await?).await;
+    if glossary.is_item_name(query) {
+        return Ok(format!("'{query}' is an item name, not slang"));
+    }
     if let Some(entry) = glossary.find(query) {
         return Ok(format!("'{query}' = {} (glossary)", entry.meaning));
     }
@@ -39,6 +43,51 @@ pub async fn run(app: &App, query: &str) -> Result<String> {
         lines.push("try forum_search or wiki_search with it".into());
     }
     Ok(lines.join("\n"))
+}
+
+/// The glossary for `query`. The item list is only needed when the query holds slang.
+pub async fn glossary(app: &App, query: &str) -> Result<Glossary> {
+    let glossary = Glossary::load(&app.config.data_dir).await?;
+    Ok(match glossary.expand(query) {
+        Some(_) => with_item_names(app, glossary).await,
+        None => glossary,
+    })
+}
+
+/// Teaches the glossary the real item names. Without them slang still works, so a failure to load
+/// them is only logged.
+async fn with_item_names(app: &App, glossary: Glossary) -> Glossary {
+    match app.hypixel.items(false).await {
+        Ok(items) => glossary.with_item_names(item::names(&items).values().map(String::as_str)),
+        Err(error) => {
+            tracing::warn!(error = format!("{error:#}"), "item names unavailable");
+            glossary
+        }
+    }
+}
+
+/// A note that `query` names a pet, which the item list does not have; `None` otherwise.
+pub async fn pet_note(app: &App, query: &str) -> Result<Option<String>> {
+    let glossary = glossary(app, query).await?;
+    let name = glossary.expand(query).unwrap_or_else(|| query.to_string());
+    let name = split_rarity(&name).map_or(name.as_str(), |(_, rest)| rest);
+    let pets = app.neu.constants("pets.json").await?;
+    Ok(pet_named(&pets, name).map(|pet| {
+        format!(
+            "{pet} is a pet: pets are not in the item list. Prices: auctions; the owner's: pets"
+        )
+    }))
+}
+
+/// The display name of the pet type called `name`.
+fn pet_named(pets: &Value, name: &str) -> Option<String> {
+    let wanted = squash(name);
+    pets["pet_types"].as_object()?.keys().find_map(|id| {
+        let shown = pets["id_to_display_name"][id]
+            .as_str()
+            .map_or_else(|| title(id), str::to_string);
+        (squash(&shown) == wanted || squash(id) == wanted).then_some(shown)
+    })
 }
 
 /// Which name search is running, to point to the right one when it finds nothing.
@@ -102,7 +151,7 @@ pub async fn search(
     find: impl Fn(&str) -> Option<String>,
 ) -> Result<String> {
     check_length("query", query)?;
-    let glossary = Glossary::load(&app.config.data_dir).await?;
+    let glossary = with_item_names(app, Glossary::load(&app.config.data_dir).await?).await;
     if let Some(name) = glossary.expand(query)
         && let Some(out) = find(&name)
     {
@@ -128,6 +177,7 @@ pub async fn search(
     let expanded = glossary.expand(query);
     match &expanded {
         Some(name) => lines.push(format!("it was understood as '{name}'")),
+        None if glossary.is_item_name(query) => {}
         None => lines.extend(suggestions(&glossary, query)),
     }
     let name = expanded.as_deref().unwrap_or(query);
@@ -150,4 +200,24 @@ fn suggestions(glossary: &Glossary, query: &str) -> Vec<String> {
         .flat_map(|word| glossary.similar(word))
         .map(|e| format!("did you mean '{}' = {}?", e.term, e.meaning))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn recognizes_pet_names() {
+        let pets = json!({
+            "pet_types": {"ENDER_DRAGON": "COMBAT", "TYRANNOSAURUS": "COMBAT"},
+            "id_to_display_name": {"TYRANNOSAURUS": "T-Rex"}
+        });
+        assert_eq!(
+            pet_named(&pets, "ender dragon").as_deref(),
+            Some("Ender Dragon")
+        );
+        assert_eq!(pet_named(&pets, "t-rex").as_deref(), Some("T-Rex"));
+        assert_eq!(pet_named(&pets, "ender"), None);
+    }
 }

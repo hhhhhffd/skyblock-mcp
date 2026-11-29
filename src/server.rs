@@ -15,9 +15,7 @@ use crate::{
         AuctionArgs, ForumSearchArgs, ForumThreadArgs, GuideArgs, PlayerArgs, SearchArgs,
         SectionArgs, SlangArgs, WikiPageArgs, WikiSearchArgs,
     },
-    format,
-    slang::Glossary,
-    tools,
+    format, tools,
 };
 
 const INSTRUCTIONS: &str = include_str!("guide/instructions.md");
@@ -255,7 +253,7 @@ async fn prepare_query(app: &App, args: &mut SectionArgs) -> anyhow::Result<Opti
         anyhow::bail!("query needs at least one letter or digit");
     }
     format::check_length("query", &query)?;
-    let glossary = Glossary::load(&app.config.data_dir).await?;
+    let glossary = tools::slang::glossary(app, &query).await?;
     Ok(glossary.filter(&query).map(|filter| {
         args.query = Some(filter.clone());
         Reading {

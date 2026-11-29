@@ -1,9 +1,11 @@
 //! Player slang: a built-in glossary, the owner's additions in `DATA_DIR/slang.txt`, and the
 //! wiki's redirects (players add those for their abbreviations).
 
-use std::path::PathBuf;
+use std::{collections::HashSet, path::PathBuf};
 
 use anyhow::{Context, Result};
+
+use crate::format::squash;
 
 const BUILT_IN: &str = include_str!("guide/slang.txt");
 const USER_FILE: &str = "slang.txt";
@@ -13,6 +15,10 @@ const MAX_TERM_WORDS: usize = 3;
 const MIN_SUGGEST_LEN: usize = 4;
 const MAX_TYPOS: usize = 2;
 const SUGGESTIONS: usize = 3;
+/// Longest item name, in words, looked for inside a query.
+const MAX_NAME_WORDS: usize = 6;
+/// Words too common to count as a repetition of a meaning.
+const FILLER_WORDS: [&str; 2] = ["of", "the"];
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Entry {
@@ -25,6 +31,8 @@ pub struct Entry {
 pub struct Glossary {
     /// The owner's entries come first and so win over built-in ones.
     entries: Vec<Entry>,
+    /// Real item names, squashed: written out, they are never read as slang.
+    item_names: HashSet<String>,
 }
 
 impl Glossary {
@@ -47,7 +55,19 @@ impl Glossary {
             .chain(BUILT_IN.lines())
             .flat_map(parse_line)
             .collect();
-        Self { entries }
+        Self {
+            entries,
+            item_names: HashSet::new(),
+        }
+    }
+
+    pub fn with_item_names<'a>(mut self, names: impl Iterator<Item = &'a str>) -> Self {
+        self.item_names = names.map(squash).collect();
+        self
+    }
+
+    pub fn is_item_name(&self, text: &str) -> bool {
+        self.item_names.contains(&squash(text))
     }
 
     pub fn find(&self, term: &str) -> Option<&Entry> {
@@ -56,32 +76,47 @@ impl Glossary {
     }
 
     /// `query` with every slang item name spelled out, or `None` when it holds none.
+    /// Real item names of several words stay as written ("Overflux Capacitor"), and words around a
+    /// term that already belong to its meaning are not repeated ("shortbow juju").
     pub fn expand(&self, query: &str) -> Option<String> {
         let normalized = normalize(query);
         let words: Vec<&str> = normalized.split(' ').filter(|w| !w.is_empty()).collect();
-        let mut out = Vec::new();
-        let mut changed = false;
+        let mut out: Vec<String> = Vec::new();
         let mut at = 0;
         while at < words.len() {
+            let name = (2..=MAX_NAME_WORDS.min(words.len() - at))
+                .rev()
+                .find(|n| self.is_item_name(&words[at..at + n].join(" ")));
+            if let Some(n) = name {
+                out.extend(words[at..at + n].iter().map(|w| w.to_string()));
+                at += n;
+                continue;
+            }
             let found = (1..=MAX_TERM_WORDS.min(words.len() - at))
                 .rev()
                 .find_map(|n| {
                     let entry = self.find(&words[at..at + n].join(" "))?;
                     entry.item.then_some((entry, n))
                 });
-            match found {
-                Some((entry, n)) => {
-                    out.push(entry.meaning.clone());
-                    changed = true;
-                    at += n;
-                }
-                None => {
-                    out.push(words[at].to_string());
-                    at += 1;
-                }
+            let Some((entry, n)) = found else {
+                out.push(words[at].to_string());
+                at += 1;
+                continue;
+            };
+            let meaning = normalize(&entry.meaning);
+            let repeats =
+                |word: &str| !FILLER_WORDS.contains(&word) && meaning.split(' ').any(|m| m == word);
+            while out.last().is_some_and(|word| repeats(word)) {
+                out.pop();
+            }
+            out.push(entry.meaning.clone());
+            at += n;
+            while words.get(at).is_some_and(|word| repeats(word)) {
+                at += 1;
             }
         }
-        changed.then(|| out.join(" "))
+        let expanded = out.join(" ");
+        (squash(&expanded) != squash(query)).then_some(expanded)
     }
 
     /// A list filter that finds both the words as written and their slang reading, so that real
@@ -203,6 +238,23 @@ mod tests {
         // Concepts are explained, not substituted.
         assert_eq!(glossary.expand("mp"), None);
         assert!(!glossary.find("MP").unwrap().item);
+    }
+
+    #[test]
+    fn leaves_real_item_names_alone() {
+        let names = ["Overflux Capacitor", "Juju Shortbow", "Dark Claymore"];
+        let glossary = Glossary::parse("").with_item_names(names.into_iter());
+        assert_eq!(glossary.expand("Overflux Capacitor"), None);
+        assert_eq!(glossary.expand("juju shortbow"), None);
+        assert_eq!(glossary.expand("heroic Dark Claymore"), None);
+        assert_eq!(
+            glossary.expand("shortbow juju").as_deref(),
+            Some("Juju Shortbow")
+        );
+        assert_eq!(
+            glossary.expand("overflux").as_deref(),
+            Some("Overflux Power Orb")
+        );
     }
 
     #[test]
