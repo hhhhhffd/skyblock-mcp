@@ -201,7 +201,7 @@ fn roman(numeral: &str) -> Option<u32> {
             _ => return None,
         };
         if value < previous {
-            total -= value;
+            total = u32::checked_sub(total, value)?;
         } else {
             total += value;
             previous = value;
@@ -377,6 +377,7 @@ mod tests {
             to_text(&html),
             "Combat Level I: x\nCombat Level IX: x\nCombat Level XVIII: x\nCombat Level XL: x"
         );
+        assert_eq!(roman("IIIIIIIIIIIX"), None);
     }
 
     #[test]

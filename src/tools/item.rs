@@ -33,8 +33,9 @@ pub async fn run(app: &App, args: &SearchArgs) -> Result<String> {
         });
     match (note, found) {
         (Some(note), Ok(out)) => Ok(format!("{note}\n{out}")),
-        (Some(note), Err(_)) => Ok(note),
-        (None, found) => found,
+        // Only an empty search is answered by the note alone; other failures stay visible.
+        (Some(note), Err(error)) if error.to_string().starts_with("nothing found") => Ok(note),
+        (_, found) => found,
     }
 }
 
