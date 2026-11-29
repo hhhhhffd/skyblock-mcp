@@ -2,19 +2,22 @@
 
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use serde_json::Value;
 
 use crate::cache::Cache;
 
 const BASE: &str =
     "https://raw.githubusercontent.com/NotEnoughUpdates/NotEnoughUpdates-REPO/master/constants";
+const ITEMS: &str =
+    "https://raw.githubusercontent.com/NotEnoughUpdates/NotEnoughUpdates-REPO/master/items";
 const TTL: Duration = Duration::from_secs(6 * 3600);
 
 pub struct Neu {
     http: reqwest::Client,
     dir: PathBuf,
     cache: Cache<Value>,
+    items: Cache<Value>,
 }
 
 impl Neu {
@@ -23,7 +26,28 @@ impl Neu {
             http,
             dir,
             cache: Cache::new(TTL),
+            items: Cache::new(TTL),
         }
+    }
+
+    /// NEU `items/<id>.json`, e.g. `GLACITE_AMALGAMATION` or a pet such as `AMMONITE;4`. Kept in
+    /// memory only: item files are fetched on demand and there are many of them.
+    pub async fn item(&self, id: &str) -> Result<Arc<Value>> {
+        if id.is_empty()
+            || !id
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == ';')
+        {
+            bail!("'{id}' is not a NEU item id");
+        }
+        self.items
+            .get(id, false, || async {
+                let url = format!("{ITEMS}/{}.json", id.replace(';', "%3B"));
+                let response = self.http.get(url).send().await?;
+                let text = response.error_for_status()?.text().await?;
+                serde_json::from_str(&text).with_context(|| format!("NEU item {id} is not JSON"))
+            })
+            .await
     }
 
     /// `name` is a file in NEU `constants/`, e.g. `pets.json`.

@@ -1,8 +1,10 @@
 pub mod accessories;
 pub mod auctions;
 pub mod bazaar;
+pub mod calendar;
 pub mod collections;
 pub mod dungeons;
+pub mod forge;
 pub mod forum;
 pub mod gear;
 pub mod guide;

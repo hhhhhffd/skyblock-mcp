@@ -17,6 +17,7 @@ const PROFILE_TTL: Duration = Duration::from_secs(15);
 const ITEMS_TTL: Duration = Duration::from_secs(15);
 const STATIC_TTL: Duration = Duration::from_secs(3600);
 const BAZAAR_TTL: Duration = Duration::from_secs(20);
+const ELECTION_TTL: Duration = Duration::from_secs(300);
 const RATE_WINDOW: Duration = Duration::from_secs(300);
 /// Slightly under the key's 300 requests per 5 minutes.
 const RATE_LIMIT: usize = 290;
@@ -38,6 +39,7 @@ pub struct Hypixel {
     items: Cache<Value>,
     static_resources: Cache<Value>,
     bazaar: Cache<Value>,
+    election: Cache<Value>,
 }
 
 impl Hypixel {
@@ -54,6 +56,7 @@ impl Hypixel {
             items: Cache::new(ITEMS_TTL),
             static_resources: Cache::new(STATIC_TTL),
             bazaar: Cache::new(BAZAAR_TTL),
+            election: Cache::new(ELECTION_TTL),
         }
     }
 
@@ -161,6 +164,15 @@ impl Hypixel {
         self.bazaar
             .get("bazaar", force, || {
                 self.public(format!("{API}/skyblock/bazaar"))
+            })
+            .await
+    }
+
+    /// `/resources/skyblock/election`: `{ "mayor": ..., "current": ... }`.
+    pub async fn election(&self, force: bool) -> Result<Arc<Value>> {
+        self.election
+            .get("election", force, || {
+                self.public(format!("{API}/resources/skyblock/election"))
             })
             .await
     }

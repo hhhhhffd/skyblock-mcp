@@ -213,6 +213,16 @@ fn non_blank(value: &Option<String>) -> Option<&str> {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct CalendarArgs {
+    /// Maximum events to show, 1 to 50 (default 10).
+    pub limit: Option<usize>,
+    /// Bypass the cache and fetch fresh mayor data.
+    #[serde(default)]
+    pub force: bool,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct AuctionArgs {
     /// Required. Item name or id, e.g. "aspect of the void" or "GOLDEN_DRAGON" (pets match by pet type).
     #[serde(default)]
