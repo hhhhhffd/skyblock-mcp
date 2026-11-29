@@ -10,14 +10,16 @@ mod profile;
 mod server;
 mod slang;
 mod tools;
+mod watch;
 
 use std::{sync::Arc, time::Duration};
 
 use anyhow::{Context, Result};
-use axum::{Router, response::Redirect};
+use axum::{Router, extract::Query, http::HeaderMap, response::Redirect, routing::get};
 use rmcp::transport::streamable_http_server::{
     StreamableHttpServerConfig, StreamableHttpService, session::local::LocalSessionManager,
 };
+use tokio_util::sync::CancellationToken;
 use tracing_subscriber::EnvFilter;
 
 pub struct App {
@@ -27,6 +29,7 @@ pub struct App {
     pub neu: neu::Neu,
     pub auctions: tools::auctions::Index,
     pub forum: tools::forum::Forum,
+    pub watches: Arc<watch::Watches>,
 }
 
 /// glibc gives busy threads separate memory arenas and rarely returns them: with the auction
@@ -69,9 +72,13 @@ async fn serve() -> Result<()> {
         neu: neu::Neu::new(http.clone(), config.data_dir.clone()),
         auctions: tools::auctions::Index::new(),
         forum: tools::forum::Forum::new(),
+        watches: Arc::new(
+            watch::Watches::load(config.data_dir.clone()).context("cannot load watches")?,
+        ),
         http,
         config,
     });
+    tokio::spawn(watch::run(app.clone()));
 
     // Stateless: restarts do not break connected clients.
     let mut mcp_config = StreamableHttpServerConfig::default()
@@ -90,24 +97,35 @@ async fn serve() -> Result<()> {
     // The secret path is the only authentication; it must never be logged.
     // A wrong path is redirected to the player's public stats page instead of answering 404.
     let stats_url = format!("https://sky.shiiyu.moe/stats/{}", app.config.ign);
-    let router = Router::new()
-        .nest_service(&format!("/{}/mcp", app.config.secret), mcp)
-        .fallback(move || {
-            let stats_url = stats_url.clone();
-            async move { Redirect::temporary(&stats_url) }
-        });
+    let mut router = Router::new().nest_service(&format!("/{}/mcp", app.config.secret), mcp);
+    if let Some(events_secret) = &app.config.events_secret {
+        let watches_app = app.clone();
+        router = router.route(
+            &format!("/{events_secret}/webhook"),
+            get(move |headers: HeaderMap, query: Query<watch::Replay>| {
+                let watches = watches_app.watches.clone();
+                async move { watch::webhook(watches, &headers, query.0) }
+            }),
+        );
+    }
+    let router = router.fallback(move || {
+        let stats_url = stats_url.clone();
+        async move { Redirect::temporary(&stats_url) }
+    });
 
     let listener = tokio::net::TcpListener::bind(&app.config.bind_addr)
         .await
         .with_context(|| format!("cannot listen on {}", app.config.bind_addr))?;
     tracing::info!(address = %app.config.bind_addr, "listening, MCP path is /<MCP_SECRET_PATH>/mcp");
     axum::serve(listener, router)
-        .with_graceful_shutdown(shutdown())
+        .with_graceful_shutdown(shutdown(app.watches.shutdown.clone()))
         .await
         .context("server failed")
 }
 
-async fn shutdown() {
+/// Waits for SIGTERM or Ctrl-C, then ends the watch checks and the open SSE streams: axum waits
+/// for every connection to close, and the streams never close on their own.
+async fn shutdown(watches_shutdown: CancellationToken) {
     use tokio::signal::unix::{SignalKind, signal};
     match signal(SignalKind::terminate()) {
         Ok(mut terminate) => {
@@ -121,4 +139,5 @@ async fn shutdown() {
             let _ = tokio::signal::ctrl_c().await;
         }
     }
+    watches_shutdown.cancel();
 }

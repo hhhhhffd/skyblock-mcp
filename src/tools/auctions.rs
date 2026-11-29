@@ -38,7 +38,7 @@ const RARITIES: [&str; 9] = [
 pub struct Listing {
     name: String,
     tier: String,
-    price: f64,
+    pub price: f64,
     /// Unix milliseconds.
     end: u64,
     /// SkyBlock id, the pet type for pets; empty when the item data cannot be read.
@@ -67,17 +67,21 @@ impl Index {
     }
 }
 
+/// The BIN listings of the whole auction house, from the index shared by every caller.
+pub async fn listings(app: &Arc<App>, force: bool) -> Result<Arc<Vec<Listing>>> {
+    app.auctions
+        .cache
+        .get("bin", force, || fetch(app.clone()))
+        .await
+}
+
 pub async fn run(app: &Arc<App>, args: &AuctionArgs) -> Result<String> {
     check_text("query", &args.query, r#"{"query": "aspect of the void"}"#)?;
     if squash(&args.query).is_empty() {
         bail!("query must not be empty");
     }
     check_filters(args)?;
-    let listings = app
-        .auctions
-        .cache
-        .get("bin", args.force, || fetch(app.clone()))
-        .await?;
+    let listings = listings(app, args.force).await?;
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .context("system clock is before 1970")?
@@ -91,7 +95,7 @@ pub async fn run(app: &Arc<App>, args: &AuctionArgs) -> Result<String> {
 }
 
 /// Rejects filter values no listing can match, naming the ones accepted.
-fn check_filters(args: &AuctionArgs) -> Result<()> {
+pub fn check_filters(args: &AuctionArgs) -> Result<()> {
     if let Some(rarity) = &args.rarity
         && !RARITIES.iter().any(|r| squash(r) == squash(rarity))
     {
@@ -318,10 +322,14 @@ fn passing<'a>(
         .collect()
 }
 
+/// Whether an item is called `query` on these listings, with the rarity in force. The same name
+/// rules as `cheapest`.
+pub fn is_named(listings: &[Listing], rarity: Option<&str>, query: &str, now: u64) -> bool {
+    named_items(listings, query, rarity, now).is_ok_and(|(_, items)| !items.is_empty())
+}
+
 /// The lowest BIN listing that `args` asks for, for the price watcher. Uses the same filters as
 /// the search output.
-// Used by the price watcher, which is not built yet.
-#[allow(dead_code)]
 pub fn cheapest<'a>(
     listings: &'a [Listing],
     args: &AuctionArgs,
@@ -336,6 +344,18 @@ pub fn cheapest<'a>(
     Ok(passing(&items, rarity.as_deref(), args, &terms)
         .first()
         .copied())
+}
+
+/// A listing as a watch reports it: name, price and the command that opens it in game.
+pub fn announce(listing: &Listing) -> String {
+    let price = num(listing.price);
+    match listing.uuid {
+        Some(uuid) => format!(
+            "{} for {price} coins, /viewauction {uuid:032x}",
+            listing.name
+        ),
+        None => format!("{} for {price} coins", listing.name),
+    }
 }
 
 /// `None` when no item is called `query`.

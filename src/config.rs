@@ -11,6 +11,9 @@ pub struct Config {
     /// Profile used for `ign` when a tool call does not name one.
     pub profile: Option<String>,
     pub secret: String,
+    /// Secret segment of the SSE webhook `/<events_secret>/webhook`. Without it watches cannot be
+    /// created, since their events would have nowhere to go.
+    pub events_secret: Option<String>,
     pub bind_addr: String,
     /// Extra `Host` values accepted besides loopback (the public tunnel hostname).
     pub allowed_hosts: Vec<String>,
@@ -20,22 +23,19 @@ pub struct Config {
 
 impl Config {
     pub fn from_env() -> Result<Self> {
-        let secret = required("MCP_SECRET_PATH")?;
-        if secret.len() < MIN_SECRET_LEN
-            || !secret
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-        {
-            bail!(
-                "MCP_SECRET_PATH must be at least {MIN_SECRET_LEN} characters of [A-Za-z0-9_-] \
-                 (generate with `openssl rand -hex 32`)"
-            );
+        let secret = checked_secret("MCP_SECRET_PATH", required("MCP_SECRET_PATH")?)?;
+        let events_secret = optional("EVENTS_SECRET_PATH")
+            .map(|value| checked_secret("EVENTS_SECRET_PATH", value))
+            .transpose()?;
+        if events_secret.as_deref() == Some(secret.as_str()) {
+            bail!("EVENTS_SECRET_PATH must differ from MCP_SECRET_PATH");
         }
         Ok(Self {
             api_key: required("HYPIXEL_API_KEY")?,
             ign: required("SKYBLOCK_IGN")?,
             profile: optional("SKYBLOCK_PROFILE"),
             secret,
+            events_secret,
             bind_addr: optional("BIND_ADDR").unwrap_or_else(|| "127.0.0.1:8787".into()),
             allowed_hosts: optional("MCP_ALLOWED_HOSTS")
                 .map(|v| v.split(',').map(|h| h.trim().to_string()).collect())
@@ -45,6 +45,21 @@ impl Config {
             data_dir: optional("DATA_DIR").unwrap_or_else(|| "data".into()).into(),
         })
     }
+}
+
+/// Checks a secret URL segment: long enough to be unguessable and safe inside a path.
+fn checked_secret(name: &str, value: String) -> Result<String> {
+    if value.len() < MIN_SECRET_LEN
+        || !value
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        bail!(
+            "{name} must be at least {MIN_SECRET_LEN} characters of [A-Za-z0-9_-] \
+             (generate with `openssl rand -hex 32`)"
+        );
+    }
+    Ok(value)
 }
 
 fn optional(name: &str) -> Option<String> {

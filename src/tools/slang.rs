@@ -163,11 +163,42 @@ pub async fn search(
     find: impl Fn(&str) -> Option<String>,
 ) -> Result<String> {
     check_length("query", query)?;
+    match locate(app, query, &find).await? {
+        Some(found) => Ok(match &found.read_as {
+            Some(name) => read_as(query, name, &found.value),
+            None => found.value,
+        }),
+        None => bail!(not_found(app, market, query).await?),
+    }
+}
+
+/// A name search that matched.
+pub struct Located<T> {
+    /// The name the search matched with: the glossary reading, the alternatives joined by `|`, the
+    /// words as written, or the wiki title.
+    pub query: String,
+    /// The name the words were read as, when slang or a wiki title changed them.
+    pub read_as: Option<String>,
+    pub value: T,
+}
+
+/// The same name resolution as `search`, without rendering the answer. `find` is tried on the
+/// glossary reading first, then on the words as written, then on the wiki title; `None` when
+/// nothing matches.
+pub async fn locate<T>(
+    app: &App,
+    query: &str,
+    find: impl Fn(&str) -> Option<T>,
+) -> Result<Option<Located<T>>> {
     let glossary = with_item_names(app, Glossary::load(&app.config.data_dir).await?).await;
     if let Some(name) = glossary.expand(query)
-        && let Some(out) = find(&name)
+        && let Some(value) = find(&name)
     {
-        return Ok(read_as(query, &name, &out));
+        return Ok(Some(Located {
+            read_as: Some(name.clone()),
+            query: name,
+            value,
+        }));
     }
     // A concept naming several things ("eman" is a Voidgloom or an Enderman) searches for each of
     // them, after the words as written.
@@ -177,25 +208,44 @@ pub async fn search(
             .chain(alternatives.iter().copied())
             .collect::<Vec<_>>()
             .join("|");
-        if let Some(out) = find(&filter) {
-            return Ok(read_as(query, &alternatives.join(" or "), &out));
+        if let Some(value) = find(&filter) {
+            return Ok(Some(Located {
+                query: filter,
+                read_as: Some(alternatives.join(" or ")),
+                value,
+            }));
         }
     }
-    if let Some(out) = find(query) {
-        return Ok(out);
+    if let Some(value) = find(query) {
+        return Ok(Some(Located {
+            query: query.to_string(),
+            read_as: None,
+            value,
+        }));
     }
     // A failed wiki lookup must not replace the plain "nothing found" answer.
     match wiki::redirect(app, query).await {
         Ok(Some(title)) => {
             // Pet pages are titled "<name> Pet", the items just "<name>".
-            let name = title.strip_suffix(" Pet").unwrap_or(&title);
-            if let Some(out) = find(name) {
-                return Ok(read_as(query, name, &out));
+            let name = title.strip_suffix(" Pet").unwrap_or(&title).to_string();
+            if let Some(value) = find(&name) {
+                return Ok(Some(Located {
+                    read_as: Some(name.clone()),
+                    query: name,
+                    value,
+                }));
             }
         }
         Ok(None) => {}
         Err(error) => tracing::warn!(error = format!("{error:#}"), "slang lookup failed"),
     }
+    Ok(None)
+}
+
+/// The explanation of a search that found nothing: what was tried and where else the item is
+/// traded.
+pub async fn not_found(app: &App, market: Market, query: &str) -> Result<String> {
+    let glossary = with_item_names(app, Glossary::load(&app.config.data_dir).await?).await;
     let mut lines = vec![format!("nothing found for '{}'", query.trim())];
     // Known slang needs no guesses, only the news that this search has nothing under that name.
     let expanded = glossary.expand(query);
@@ -210,7 +260,7 @@ pub async fn search(
         Ok(hints) => lines.extend(hints),
         Err(error) => tracing::warn!(error = format!("{error:#}"), "search hints failed"),
     }
-    bail!(lines.join("\n"))
+    Ok(lines.join("\n"))
 }
 
 /// The note telling the model how its words were understood.

@@ -18,4 +18,5 @@ pub mod pets;
 pub mod skills;
 pub mod slang;
 pub mod slayers;
+pub mod watch;
 pub mod wiki;

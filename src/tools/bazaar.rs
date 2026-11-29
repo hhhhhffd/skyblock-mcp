@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 
 use anyhow::{Context, Result, bail};
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::{
@@ -52,14 +53,13 @@ struct Product<'a> {
     data: &'a Value,
 }
 
-/// `None` when no product matches.
-fn render(
-    products: &Map<String, Value>,
+/// The products whose id or name matches `query`.
+fn matching<'a>(
+    products: &'a Map<String, Value>,
     names: &HashMap<&str, String>,
     query: &str,
-    args: &BazaarArgs,
-) -> Option<String> {
-    let mut found: Vec<Product> = products
+) -> Vec<Product<'a>> {
+    products
         .iter()
         .map(|(id, data)| Product {
             id,
@@ -69,7 +69,55 @@ fn render(
             data,
         })
         .filter(|p| matches(p.id, query) || matches(&p.name, query))
-        .collect();
+        .collect()
+}
+
+/// Whether `query` names a bazaar product, as `bazaar` matches them.
+pub fn names_product(
+    products: &Map<String, Value>,
+    names: &HashMap<&str, String>,
+    query: &str,
+) -> bool {
+    !matching(products, names, query).is_empty()
+}
+
+/// The product a watch means by `query`: the exact name or id, or the only match.
+pub fn watched_product(
+    products: &Map<String, Value>,
+    names: &HashMap<&str, String>,
+    query: &str,
+) -> Result<String> {
+    let mut found = matching(products, names, query);
+    let wanted = squash(query);
+    if found.len() > 1
+        && found
+            .iter()
+            .any(|p| squash(p.id) == wanted || squash(&p.name) == wanted)
+    {
+        found.retain(|p| squash(p.id) == wanted || squash(&p.name) == wanted);
+    }
+    match found.as_slice() {
+        [product] => Ok(product.id.to_string()),
+        [] => bail!("no bazaar product matches '{query}'"),
+        many => bail!(
+            "{} bazaar products match '{query}', name one exactly: {}",
+            many.len(),
+            many.iter()
+                .map(|p| p.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    }
+}
+
+/// `None` when no product matches.
+fn render(
+    products: &Map<String, Value>,
+    names: &HashMap<&str, String>,
+    query: &str,
+    args: &BazaarArgs,
+) -> Option<String> {
+    let mut found = matching(products, names, query);
     if found.is_empty() {
         return None;
     }
@@ -108,7 +156,7 @@ fn asks_book(args: &BazaarArgs) -> bool {
 }
 
 /// The two ways to trade instantly. Each fills one side of the order book.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub enum Side {
     /// Instasell fills buy orders, the highest price first.
     InstaSell,

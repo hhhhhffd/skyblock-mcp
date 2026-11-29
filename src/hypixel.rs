@@ -183,6 +183,19 @@ impl Hypixel {
             .await
     }
 
+    /// `/skyblock/auction?player=`: the player's auctions, active and ended. Not cached: the
+    /// watches poll it, and every call counts against the key's limit.
+    pub async fn player_auctions(&self, player_uuid: &str) -> Result<Value> {
+        self.keyed(format!("{API}/skyblock/auction?player={player_uuid}"))
+            .await
+    }
+
+    /// `/skyblock/auctions_ended`: `{ "auctions": [{ "auction_id", "price", ... }] }` for the
+    /// auctions that ended in the last minute.
+    pub async fn ended_auctions(&self) -> Result<Value> {
+        self.public(format!("{API}/skyblock/auctions_ended")).await
+    }
+
     async fn keyed(&self, url: String) -> Result<Value> {
         self.reserve()?;
         let request = self.http.get(url).header("API-Key", &self.api_key);

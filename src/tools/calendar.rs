@@ -184,13 +184,16 @@ fn upcoming(event: &Event, now: i64) -> Vec<Occurrence> {
 }
 
 /// The current or next occurrence of the event called `name` (case and spacing ignored), or
-/// `None` for an unknown event.
-// Used by the watch tool, which is not implemented yet.
-#[allow(dead_code)]
+/// `None` for an unknown event. Occurrences that start after `now` come back when the current one
+/// has ended; an occurrence that started before `now` and has not ended is still returned.
 pub fn next_occurrence(name: &str, now: i64) -> Option<Occurrence> {
     let wanted = squash(name);
     let event = EVENTS.iter().find(|event| squash(event.name) == wanted)?;
     upcoming(event, now).into_iter().next()
+}
+
+pub fn event_names() -> impl Iterator<Item = &'static str> {
+    EVENTS.iter().map(|event| event.name)
 }
 
 pub async fn run(app: &App, args: &CalendarArgs) -> Result<String> {

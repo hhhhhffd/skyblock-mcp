@@ -2,7 +2,7 @@
 
 use anyhow::{Result, bail};
 use schemars::JsonSchema;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -258,7 +258,7 @@ pub struct CalendarArgs {
     pub force: bool,
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AuctionArgs {
     /// Required. Item name or id, e.g. "aspect of the void" or "GOLDEN_DRAGON" (pets match by pet type).
@@ -361,4 +361,51 @@ mod tests {
         assert!(required_in(schema_for!(ForumThreadArgs)).is_empty());
         assert!(required_in(schema_for!(SlangArgs)).is_empty());
     }
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct WatchArgs {
+    /// Required. create, list or cancel.
+    #[serde(default)]
+    pub action: String,
+    /// create: bazaar, auction, forge, event or my_auctions.
+    pub kind: Option<String>,
+    /// cancel: the id of the watch, as listed.
+    pub id: Option<u64>,
+    /// bazaar and auction: item name or id, as for the bazaar and auctions tools.
+    pub item: Option<String>,
+    /// bazaar: fires when `amount` items can be instasold at this price per item or more, from the buy orders. Give this or max_buy.
+    pub min_sell: Option<f64>,
+    /// bazaar: fires when `amount` items can be instabought at this price per item or less, from the sell offers. Give this or min_sell.
+    pub max_buy: Option<f64>,
+    /// bazaar: items that must trade at the price, default 1.
+    pub amount: Option<u64>,
+    /// auction: upgrades the listing must have, as in the auctions tool.
+    pub with: Option<String>,
+    /// auction: rarity, as in the auctions tool.
+    pub rarity: Option<String>,
+    /// auction: minimum number of stars.
+    pub min_stars: Option<u32>,
+    /// auction: minimum dungeon quality, 0 to 50.
+    pub quality: Option<u32>,
+    /// auction: dungeon floor, F1 to F7, M1 to M7 or E.
+    pub floor: Option<String>,
+    /// auction: fires when a matching BIN costs this many coins or less.
+    pub max_price: Option<f64>,
+    /// forge: "any" (default) fires for each process that becomes ready, "all" once every process is ready.
+    pub slots: Option<String>,
+    /// event: calendar event name, e.g. "Dark Auction" or "Spooky Festival".
+    pub event: Option<String>,
+    /// event: minutes before the start to fire, 0 to 1440, default 5.
+    pub minutes_before: Option<i64>,
+    /// forge and my_auctions: Minecraft name or UUID. Omit for the server owner.
+    pub player: Option<String>,
+    /// forge: profile cute name. Omit for the default profile.
+    pub profile: Option<String>,
+    /// Keeps the watch after it fires. By default it fires once and is removed.
+    #[serde(default)]
+    pub repeat: bool,
+    /// Hours until the watch expires, 1 to 720, default 168.
+    pub expires_hours: Option<u64>,
 }
