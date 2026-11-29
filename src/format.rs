@@ -68,9 +68,22 @@ pub fn squash(text: &str) -> String {
         .collect()
 }
 
-/// Whether `text` contains `query`, ignoring case, spaces and punctuation.
+/// Whether `text` contains `query`, ignoring case, spaces and punctuation. A match spanning
+/// several words must start at a word, so that "edgar" does not find "Advanced Gardening Hoe".
+/// A query without letters or digits matches nothing.
 pub fn matches(text: &str, query: &str) -> bool {
-    squash(text).contains(&squash(query))
+    let query = squash(query);
+    if query.is_empty() {
+        return false;
+    }
+    let words: Vec<String> = text
+        .split(|c: char| c.is_whitespace() || c == '_' || c == '-')
+        .map(squash)
+        .collect();
+    words
+        .iter()
+        .enumerate()
+        .any(|(i, word)| word.contains(&query) || words[i..].concat().starts_with(&query))
 }
 
 /// `1234567.0` -> `1.23M`.
@@ -194,6 +207,10 @@ mod tests {
         assert!(matches("Cavespider", "cave spider"));
         assert!(matches("MAGMA_FISH_SILVER", "magma_fish"));
         assert!(!matches("Zombie", "spider"));
+        assert!(matches("Juju Shortbow", "bow"));
+        assert!(matches("Necron's Blade", "necrons blade"));
+        assert!(!matches("Advanced Gardening Hoe", "edgar"));
+        assert!(!matches("Zombie", "!!!"));
         assert_eq!(
             strip_codes("%%aqua%%Warding Diamathame"),
             "Warding Diamathame"

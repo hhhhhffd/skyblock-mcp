@@ -8,6 +8,7 @@ mod inventory;
 mod neu;
 mod profile;
 mod server;
+mod slang;
 mod tools;
 
 use std::{sync::Arc, time::Duration};

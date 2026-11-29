@@ -1,6 +1,6 @@
 //! Decoding of Hypixel item containers (base64 + gzip + NBT).
 
-use std::io::Read;
+use std::{collections::HashMap, io::Read};
 
 use anyhow::{Context, Result};
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -64,17 +64,35 @@ pub fn decode_container(container: &Value) -> Result<Option<Vec<Item>>> {
 }
 
 pub fn decode(data: &str) -> Result<Vec<Item>> {
+    let root = nbt(data)?;
+    let Some(Nbt::List(slots)) = child(&root, "i") else {
+        anyhow::bail!("item data has no item list");
+    };
+    Ok(slots.iter().filter_map(item).collect())
+}
+
+/// Decodes a toolkit slot: the item's attributes alone, without name, lore or item list.
+pub fn decode_tool(data: &str) -> Result<Item> {
+    let attributes = nbt(data)?;
+    let id = child(&attributes, "id")
+        .and_then(text)
+        .context("toolkit item has no id")?;
+    Ok(Item {
+        id,
+        count: 1,
+        upgrades: upgrades(Some(&attributes)),
+        ..Default::default()
+    })
+}
+
+fn nbt(data: &str) -> Result<Nbt> {
     let compressed = STANDARD.decode(data).context("item data is not base64")?;
     let mut bytes = Vec::new();
     flate2::read::GzDecoder::new(compressed.as_slice())
         .take(MAX_DECODED_BYTES)
         .read_to_end(&mut bytes)
         .context("item data is not gzip")?;
-    let root: Nbt = fastnbt::from_bytes(&bytes).context("item data is not NBT")?;
-    let Some(Nbt::List(slots)) = child(&root, "i") else {
-        anyhow::bail!("item data has no item list");
-    };
-    Ok(slots.iter().filter_map(item).collect())
+    fastnbt::from_bytes(&bytes).context("item data is not NBT")
 }
 
 fn item(slot: &Nbt) -> Option<Item> {
@@ -167,7 +185,35 @@ fn upgrades(extra: Option<&Nbt>) -> Vec<String> {
             found.push(title(&value));
         }
     }
+    if let Some(Nbt::Compound(gems)) = attr("gems") {
+        found.extend(gemstones(gems));
+    }
     found
+}
+
+/// `gem Fine Jasper`, one per filled slot. A slot is `JASPER_0`, or a universal one such as
+/// `COMBAT_0` whose stone is named by `COMBAT_0_gem`.
+fn gemstones(gems: &HashMap<String, Nbt>) -> Vec<String> {
+    let mut slots: Vec<&String> = gems
+        .keys()
+        .filter(|k| *k != "unlocked_slots" && !k.ends_with("_gem"))
+        .collect();
+    slots.sort();
+    slots
+        .into_iter()
+        .filter_map(|slot| {
+            let value = &gems[slot];
+            let quality = text(value).or_else(|| child(value, "quality").and_then(text))?;
+            let stone = gems
+                .get(&format!("{slot}_gem"))
+                .and_then(text)
+                .unwrap_or_else(|| {
+                    slot.trim_end_matches(|c: char| c.is_ascii_digit())
+                        .to_string()
+                });
+            Some(format!("gem {} {}", title(&quality), title(&stone)))
+        })
+        .collect()
 }
 
 fn rarity(line: &str) -> String {
@@ -206,7 +252,7 @@ fn int(value: &Nbt) -> Option<i64> {
 mod tests {
     use super::*;
     use flate2::{Compression, write::GzEncoder};
-    use std::{collections::HashMap, io::Write};
+    use std::io::Write;
 
     fn compound<const N: usize>(entries: [(&str, Nbt); N]) -> Nbt {
         Nbt::Compound(HashMap::from(entries.map(|(k, v)| (k.to_string(), v))))

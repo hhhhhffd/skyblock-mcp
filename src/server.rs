@@ -13,12 +13,31 @@ use crate::{
     App,
     args::{
         AuctionArgs, ForumSearchArgs, ForumThreadArgs, GuideArgs, PlayerArgs, SearchArgs,
-        SectionArgs, WikiPageArgs, WikiSearchArgs,
+        SectionArgs, SlangArgs, WikiPageArgs, WikiSearchArgs,
     },
+    format,
+    slang::Glossary,
     tools,
 };
 
 const INSTRUCTIONS: &str = include_str!("guide/instructions.md");
+
+/// Runs a list tool with player slang in `query` spelled out, saying so in the answer.
+macro_rules! section_tool {
+    ($server:ident, $args:ident, $run:path) => {{
+        let mut args = $args;
+        match prepare_query(&$server.app, &mut args).await {
+            Ok(note) => respond($run(&$server.app, &args).await.map(|out| match note {
+                Some((asked, read)) => tools::slang::read_as(&asked, &read, &out),
+                None => out,
+            })),
+            Err(error) => respond(Err(error)),
+        }
+    }};
+}
+
+/// Longest error text returned: errors may echo the input.
+const MAX_ERROR_CHARS: usize = 1200;
 
 pub struct SkyblockServer {
     app: Arc<App>,
@@ -51,15 +70,15 @@ impl SkyblockServer {
         annotations(read_only_hint = true)
     )]
     async fn skills(&self, Parameters(args): Parameters<SectionArgs>) -> CallToolResult {
-        respond(tools::skills::run(&self.app, &args).await)
+        section_tool!(self, args, tools::skills::run)
     }
 
     #[tool(
-        description = "Equipped gear. section: armor, equipment, weapons, wardrobe. query filters by item name.",
+        description = "Equipped gear. section: armor, equipment, weapons, wardrobe (limit and offset only for the last two). query filters by item name; when it matches up to 3 items, every enchantment, gemstone and upgrade is shown (use that to price an item).",
         annotations(read_only_hint = true)
     )]
     async fn gear(&self, Parameters(args): Parameters<SectionArgs>) -> CallToolResult {
-        respond(tools::gear::run(&self.app, &args).await)
+        section_tool!(self, args, tools::gear::run)
     }
 
     #[tool(
@@ -67,7 +86,7 @@ impl SkyblockServer {
         annotations(read_only_hint = true)
     )]
     async fn accessories(&self, Parameters(args): Parameters<SectionArgs>) -> CallToolResult {
-        respond(tools::accessories::run(&self.app, &args).await)
+        section_tool!(self, args, tools::accessories::run)
     }
 
     #[tool(
@@ -75,15 +94,15 @@ impl SkyblockServer {
         annotations(read_only_hint = true)
     )]
     async fn pets(&self, Parameters(args): Parameters<SectionArgs>) -> CallToolResult {
-        respond(tools::pets::run(&self.app, &args).await)
+        section_tool!(self, args, tools::pets::run)
     }
 
     #[tool(
-        description = "Stored items grouped by name. section: inventory, enderchest, backpacks, vault, sacks, potions, fishing, quiver, worn, wardrobe, accessories, other; omit to search all with query.",
+        description = "Stored items grouped by name. section: inventory, enderchest, backpacks (or one as \"backpack 3\"), vault, sacks, potions, fishing, quiver, worn, wardrobe, accessories, other (includes toolkits); omit to search all with query. Without section and query: a summary that takes no limit or offset.",
         annotations(read_only_hint = true)
     )]
     async fn inventory(&self, Parameters(args): Parameters<SectionArgs>) -> CallToolResult {
-        respond(tools::inventory::run(&self.app, &args).await)
+        section_tool!(self, args, tools::inventory::run)
     }
 
     #[tool(
@@ -91,7 +110,7 @@ impl SkyblockServer {
         annotations(read_only_hint = true)
     )]
     async fn collections(&self, Parameters(args): Parameters<SectionArgs>) -> CallToolResult {
-        respond(tools::collections::run(&self.app, &args).await)
+        section_tool!(self, args, tools::collections::run)
     }
 
     #[tool(
@@ -99,7 +118,7 @@ impl SkyblockServer {
         annotations(read_only_hint = true)
     )]
     async fn minions(&self, Parameters(args): Parameters<SectionArgs>) -> CallToolResult {
-        respond(tools::minions::run(&self.app, &args).await)
+        section_tool!(self, args, tools::minions::run)
     }
 
     #[tool(
@@ -115,7 +134,7 @@ impl SkyblockServer {
         annotations(read_only_hint = true)
     )]
     async fn dungeons(&self, Parameters(args): Parameters<SectionArgs>) -> CallToolResult {
-        respond(tools::dungeons::run(&self.app, &args).await)
+        section_tool!(self, args, tools::dungeons::run)
     }
 
     #[tool(
@@ -123,7 +142,7 @@ impl SkyblockServer {
         annotations(read_only_hint = true)
     )]
     async fn misc(&self, Parameters(args): Parameters<SectionArgs>) -> CallToolResult {
-        respond(tools::misc::run(&self.app, &args).await)
+        section_tool!(self, args, tools::misc::run)
     }
 
     #[tool(
@@ -131,7 +150,7 @@ impl SkyblockServer {
         annotations(read_only_hint = true)
     )]
     async fn networth(&self, Parameters(args): Parameters<SectionArgs>) -> CallToolResult {
-        respond(tools::networth::run(&self.app, &args).await)
+        section_tool!(self, args, tools::networth::run)
     }
 
     #[tool(
@@ -143,7 +162,7 @@ impl SkyblockServer {
     }
 
     #[tool(
-        description = "Active BIN auctions by item name or id, cheapest first (lowest BIN). Shows stars, enchantments and upgrades; filter with `with` and `min_stars`.",
+        description = "Active BIN auctions by item name or id, cheapest first (lowest BIN). Shows stars, enchantments and upgrades; filter with `with` (enchantments, upgrades, reforge, held pet item), `rarity` and `min_stars`.",
         annotations(read_only_hint = true)
     )]
     async fn auctions(&self, Parameters(args): Parameters<AuctionArgs>) -> CallToolResult {
@@ -156,6 +175,14 @@ impl SkyblockServer {
     )]
     async fn item(&self, Parameters(args): Parameters<SearchArgs>) -> CallToolResult {
         respond(tools::item::run(&self.app, &args).await)
+    }
+
+    #[tool(
+        description = "What a player's slang or abbreviation means (edrag, aotv, hype, ...). Use for any word you do not know, before guessing or asking the user. bazaar, auctions and item understand slang by themselves.",
+        annotations(read_only_hint = true)
+    )]
+    async fn slang(&self, Parameters(args): Parameters<SlangArgs>) -> CallToolResult {
+        respond(tools::slang::run(&self.app, &args.query).await)
     }
 
     #[tool(
@@ -203,10 +230,57 @@ impl ServerHandler for SkyblockServer {
     }
 }
 
+/// Rejects a query that cannot match anything and spells out slang in it. Returns what was asked
+/// and how it was read when they differ.
+async fn prepare_query(
+    app: &App,
+    args: &mut SectionArgs,
+) -> anyhow::Result<Option<(String, String)>> {
+    let Some(query) = args.query().map(str::to_string) else {
+        return Ok(None);
+    };
+    if format::squash(&query).is_empty() {
+        anyhow::bail!("query needs at least one letter or digit");
+    }
+    let glossary = Glossary::load(&app.config.data_dir).await?;
+    Ok(glossary.expand(&query).map(|expanded| {
+        args.query = Some(expanded.clone());
+        (query, expanded)
+    }))
+}
+
+/// Keeps both ends of a long text: what went wrong and what is accepted instead.
+fn shorten(text: String) -> String {
+    let length = text.chars().count();
+    if length <= MAX_ERROR_CHARS {
+        return text;
+    }
+    let head: String = text.chars().take(MAX_ERROR_CHARS / 2).collect();
+    let tail: String = text.chars().skip(length - MAX_ERROR_CHARS / 2).collect();
+    format!("{head} … {tail}")
+}
+
 /// Failures are reported inside the result so the model can read and react to them.
 fn respond(result: anyhow::Result<String>) -> CallToolResult {
     match result {
         Ok(text) => CallToolResult::success(vec![ContentBlock::text(text)]),
-        Err(error) => CallToolResult::error(vec![ContentBlock::text(format!("{error:#}"))]),
+        Err(error) => {
+            CallToolResult::error(vec![ContentBlock::text(shorten(format!("{error:#}")))])
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shortens_long_errors_keeping_both_ends() {
+        let out = shorten(format!(
+            "no profile '{}', available: Peach",
+            "x".repeat(5000)
+        ));
+        assert!(out.chars().count() <= MAX_ERROR_CHARS + 3);
+        assert!(out.starts_with("no profile 'xx") && out.ends_with("available: Peach"));
     }
 }

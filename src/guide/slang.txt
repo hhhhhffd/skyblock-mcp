@@ -1,0 +1,53 @@
+# Player slang. `terms = Item name` rewrites searches; `terms : meaning` only explains.
+# Terms are comma separated and matched as whole words, ignoring case.
+
+edrag, e drag, ender drag = Ender Dragon
+gdrag, g drag, gdragon = Golden Dragon
+aote = Aspect of the End
+aotv = Aspect of the Void
+aotd = Aspect of the Dragons
+aots = Halberd of the Shredded
+hype, hyp = Hyperion
+term = Terminator
+juju = Juju Shortbow
+gs = Giant's Sword
+claymore = Dark Claymore
+valk = Valkyrie
+dae = Daedalus
+woa = Wand of Atonement
+wom = Wand of Mending
+gyro = Gyrokinetic Wand
+overflux = Overflux Power Orb
+plasmaflux = Plasmaflux Power Orb
+manaflux, mana flux = Mana Flux Power Orb
+sa = Shadow Assassin
+fd = Final Destination
+sup drag, superior drag = Superior Dragon
+wise drag = Wise Dragon
+strong drag = Strong Dragon
+recomb, recombob = Recombobulator 3000
+hpb = Hot Potato Book
+fpb, fuming = Fuming Potato Book
+godpot, god pot = God Potion
+
+ah : auction house
+bin : Buy It Now auction, a fixed price listing
+lbin : lowest BIN price
+bz : bazaar
+nw : networth
+mp : magical power from accessories
+sb level, sbxp : SkyBlock level and its XP
+cata : Catacombs dungeon skill
+hotm : Heart of the Mountain, the mining skill tree
+hotf : Heart of the Forest, the foraging skill tree
+mf : Magic Find stat
+ff : Farming Fortune stat
+f7, m7 : Catacombs floor 7, Master Mode floor 7
+eman : Voidgloom Seraph slayer or Enderman
+rev : Revenant Horror slayer
+tara : Tarantula Broodfather slayer
+sven : Sven Packmaster slayer
+vamp : Riftstalker Bloodfiend slayer
+reforge : stat modifier applied to an item
+recombed : item upgraded one rarity with Recombobulator 3000
+flip : buying to resell at a profit

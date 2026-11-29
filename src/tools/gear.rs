@@ -35,6 +35,8 @@ const EQUIPMENT_SLOTS: [&str; 4] = [
     "EQUIPMENT_SLOT_4",
 ];
 const ENCHANTMENTS_SHOWN: usize = 3;
+/// A query matching at most this many items shows everything applied to them.
+const DETAILED_MATCHES: usize = 3;
 
 pub async fn run(app: &App, args: &SectionArgs) -> Result<String> {
     let profile = Profile::load(
@@ -45,7 +47,7 @@ pub async fn run(app: &App, args: &SectionArgs) -> Result<String> {
     )
     .await?;
     let member = profile.member();
-    let query = args.query().unwrap_or_default().to_string();
+    let query = args.query();
     let section = args.section();
     if !matches!(section.as_deref(), Some("weapons" | "wardrobe")) {
         args.reject("equipped gear", &["limit", "offset"])?;
@@ -58,39 +60,38 @@ pub async fn run(app: &App, args: &SectionArgs) -> Result<String> {
             if armor.is_none() && equipment.is_none() {
                 bail!("inventory API is disabled for this profile, gear is unavailable");
             }
+            let armor: Vec<&Item> = armor
+                .iter()
+                .flatten()
+                .filter(|i| matches_item(i, query))
+                .collect();
+            let equipment: Vec<&Item> = equipment
+                .iter()
+                .flatten()
+                .filter(|i| matches_item(i, query))
+                .collect();
+            let detailed = query.is_some() && armor.len() + equipment.len() <= DETAILED_MATCHES;
             lines.push("Armor:".into());
-            push_items(
-                &mut lines,
-                armor.iter().flatten().filter(|i| matches_item(i, &query)),
-            );
+            push_items(&mut lines, &armor, detailed);
             lines.push("Equipment:".into());
-            push_items(
-                &mut lines,
-                equipment
-                    .iter()
-                    .flatten()
-                    .filter(|i| matches_item(i, &query)),
-            );
+            push_items(&mut lines, &equipment, detailed);
         }
         Some("armor") => {
             let armor = present(
                 decode_container(&member["inventory"]["inv_armor"])?,
                 "armor",
             )?;
-            push_items(&mut lines, armor.iter().filter(|i| matches_item(i, &query)));
+            push_filtered(&mut lines, &armor, query);
         }
         Some("equipment") => {
             let equipment = present(
                 decode_container(&member["inventory"]["equipment_contents"])?,
                 "equipment",
             )?;
-            push_items(
-                &mut lines,
-                equipment.iter().filter(|i| matches_item(i, &query)),
-            );
+            push_filtered(&mut lines, &equipment, query);
         }
-        Some("weapons") => weapons(member, args, &query, &mut lines)?,
-        Some("wardrobe") => wardrobe(member, args, &query, &mut lines)?,
+        Some("weapons") => weapons(member, args, query, &mut lines)?,
+        Some("wardrobe") => wardrobe(member, args, query, &mut lines)?,
         Some(other) => {
             bail!("unknown gear section '{other}', use one of: armor, equipment, weapons, wardrobe")
         }
@@ -104,19 +105,55 @@ fn present(items: Option<Vec<Item>>, what: &str) -> Result<Vec<Item>> {
     })
 }
 
-fn matches_item(item: &Item, query: &str) -> bool {
-    matches(&item.name, query) || matches(&item.id, query)
+fn matches_item(item: &Item, query: Option<&str>) -> bool {
+    query.is_none_or(|q| matches(&item.name, q) || matches(&item.id, q))
 }
 
-fn push_items<'a>(lines: &mut Vec<String>, items: impl Iterator<Item = &'a Item>) {
-    let mut any = false;
+fn push_filtered(lines: &mut Vec<String>, items: &[Item], query: Option<&str>) {
+    let found: Vec<&Item> = items.iter().filter(|i| matches_item(i, query)).collect();
+    let detailed = query.is_some() && found.len() <= DETAILED_MATCHES;
+    push_items(lines, &found, detailed);
+}
+
+fn push_items(lines: &mut Vec<String>, items: &[&Item], detailed: bool) {
     for item in items {
-        any = true;
-        lines.push(format!("- {}", describe(item)));
+        if detailed {
+            lines.extend(details(item));
+        } else {
+            lines.push(format!("- {}", describe(item)));
+        }
     }
-    if !any {
+    if items.is_empty() {
         lines.push("- none".into());
     }
+}
+
+/// Everything applied to an item, to compare it with market listings.
+fn details(item: &Item) -> Vec<String> {
+    let mut head = format!("- {}", name_of(item));
+    if !item.rarity.is_empty() {
+        head.push_str(&format!(" [{}]", item.rarity));
+    }
+    head.push_str(&format!(" id {}", item.id));
+    let mut lines = vec![head];
+    let reforge = item.reforge.as_deref().unwrap_or("none");
+    lines.push(format!("  stars {}, reforge {reforge}", item.stars));
+    if !item.upgrades.is_empty() {
+        lines.push(format!("  upgrades: {}", item.upgrades.join(", ")));
+    }
+    if !item.enchantments.is_empty() {
+        let all: Vec<String> = item
+            .enchantments
+            .iter()
+            .map(|(id, level)| format!("{} {level}", title(id)))
+            .collect();
+        lines.push(format!(
+            "  enchantments ({}): {}",
+            all.len(),
+            all.join(", ")
+        ));
+    }
+    lines
 }
 
 /// Item name without the leading spaces some names carry, or the id when unnamed.
@@ -176,7 +213,12 @@ fn rarity_rank(rarity: &str) -> usize {
 }
 
 /// Weapons from inventory, ender chest and backpacks, best rarity first.
-fn weapons(member: &Value, args: &SectionArgs, query: &str, lines: &mut Vec<String>) -> Result<()> {
+fn weapons(
+    member: &Value,
+    args: &SectionArgs,
+    query: Option<&str>,
+    lines: &mut Vec<String>,
+) -> Result<()> {
     let inventory = &member["inventory"];
     let mut sources = vec![
         (
@@ -214,9 +256,16 @@ fn weapons(member: &Value, args: &SectionArgs, query: &str, lines: &mut Vec<Stri
     found.sort_by_key(|(_, item)| std::cmp::Reverse(rarity_rank(&item.rarity)));
 
     lines.push(format!("{} weapon(s) in storage", found.len()));
+    let detailed = query.is_some() && found.len() <= DETAILED_MATCHES;
     let rows: Vec<String> = found
         .iter()
-        .map(|(location, item)| format!("- {} ({location})", describe(item)))
+        .map(|(location, item)| {
+            if detailed {
+                format!("{}\n  in {location}", details(item).join("\n"))
+            } else {
+                format!("- {} ({location})", describe(item))
+            }
+        })
         .collect();
     paged(lines, &rows, args.offset, limit(args.limit, 10));
     Ok(())
@@ -229,7 +278,7 @@ const DEFAULT_WARDROBE_LIMIT: usize = 20;
 fn wardrobe(
     member: &Value,
     args: &SectionArgs,
-    query: &str,
+    query: Option<&str>,
     lines: &mut Vec<String>,
 ) -> Result<()> {
     let loadout = &member["loadout"];
@@ -293,7 +342,7 @@ fn wardrobe(
             }
         }
     }
-    entries.retain(|line| matches(line, query));
+    entries.retain(|line| query.is_none_or(|q| matches(line, q)));
     lines.push(format!("{} wardrobe entries", entries.len()));
     let rows: Vec<String> = entries.iter().map(|line| format!("- {line}")).collect();
     paged(
@@ -416,7 +465,7 @@ mod tests {
             force: false,
         };
         let mut lines = Vec::new();
-        wardrobe(&member, &args, "", &mut lines).unwrap();
+        wardrobe(&member, &args, None, &mut lines).unwrap();
         assert_eq!(
             lines,
             [
@@ -427,7 +476,7 @@ mod tests {
         );
         args.offset = 1;
         let mut paged = Vec::new();
-        wardrobe(&member, &args, "", &mut paged).unwrap();
+        wardrobe(&member, &args, None, &mut paged).unwrap();
         assert_eq!(paged.len(), 2);
     }
 }

@@ -75,7 +75,12 @@ pub async fn run(app: &App, args: &SectionArgs) -> Result<String> {
         ])),
         None => Ok(render_summary(&header, &result, purse, bank, &notes)),
         Some(section) => {
-            if let Some(note) = section_note(&section, profile.member(), &result) {
+            let name = match section.as_str() {
+                "backpacks" => "storage",
+                "vault" => "personal_vault",
+                other => other,
+            };
+            if let Some(note) = section_note(name, profile.member(), &result) {
                 notes.push(note);
             }
             render_section(&header, &result, &section, args, &notes)
@@ -185,9 +190,15 @@ fn render_section(
     let types = result["types"]
         .as_object()
         .context("networth service returned no categories")?;
+    // The inventory tool's names for the same places.
+    let wanted = match section {
+        "backpacks" => "storage",
+        "vault" => "personal_vault",
+        other => other,
+    };
     let found = types
         .iter()
-        .find(|(name, _)| name.eq_ignore_ascii_case(section));
+        .find(|(name, _)| name.eq_ignore_ascii_case(wanted));
     let Some((section, category)) = found else {
         let mut names: Vec<&str> = types.keys().map(String::as_str).collect();
         names.sort_unstable();

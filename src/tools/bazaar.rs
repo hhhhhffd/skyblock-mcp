@@ -1,18 +1,31 @@
 //! Bazaar prices.
 
+use std::collections::HashMap;
+
 use anyhow::{Context, Result, bail};
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use crate::{
     App,
     args::{SearchArgs, limit},
-    format::{finish, num, paged, squash, title},
+    format::{finish, matches, num, paged, squash, title},
+    tools::slang,
 };
 
 pub async fn run(app: &App, args: &SearchArgs) -> Result<String> {
     let data = app.hypixel.bazaar(args.force).await?;
     let items = app.hypixel.items(false).await?;
-    render(&data, &items, args)
+    if squash(&args.query).is_empty() {
+        bail!("query must not be empty");
+    }
+    let products = data["products"]
+        .as_object()
+        .context("bazaar response has no products")?;
+    let names = super::item::names(&items);
+    slang::search(app, &args.query, |query| {
+        render(products, &names, query, args)
+    })
+    .await
 }
 
 struct Product<'a> {
@@ -21,16 +34,13 @@ struct Product<'a> {
     data: &'a Value,
 }
 
-fn render(data: &Value, items: &Value, args: &SearchArgs) -> Result<String> {
-    let products = data["products"]
-        .as_object()
-        .context("bazaar response has no products")?;
-    let names = super::item::names(items);
-    let query = squash(&args.query);
-    if query.is_empty() {
-        bail!("query must not be empty");
-    }
-
+/// `None` when no product matches.
+fn render(
+    products: &Map<String, Value>,
+    names: &HashMap<&str, String>,
+    query: &str,
+    args: &SearchArgs,
+) -> Option<String> {
     let mut found: Vec<Product> = products
         .iter()
         .map(|(id, data)| Product {
@@ -40,11 +50,12 @@ fn render(data: &Value, items: &Value, args: &SearchArgs) -> Result<String> {
                 .map_or_else(|| title(id), |n| n.to_string()),
             data,
         })
-        .filter(|p| squash(p.id).contains(&query) || squash(&p.name).contains(&query))
+        .filter(|p| matches(p.id, query) || matches(&p.name, query))
         .collect();
     if found.is_empty() {
-        bail!("no bazaar product matches '{}'", args.query);
+        return None;
     }
+    let query = squash(query);
     // Exact matches first, then the most traded.
     found.sort_by_key(|p| {
         let exact = squash(p.id) == query || squash(&p.name) == query;
@@ -60,7 +71,7 @@ fn render(data: &Value, items: &Value, args: &SearchArgs) -> Result<String> {
     )];
     let rows: Vec<String> = found.iter().map(row).collect();
     paged(&mut lines, &rows, args.offset, limit(args.limit, 10));
-    Ok(finish(lines))
+    Some(finish(lines))
 }
 
 fn row(product: &Product) -> String {
@@ -108,7 +119,8 @@ mod tests {
             offset: 0,
             force: false,
         };
-        let out = render(&data, &json!({"items": []}), &args).unwrap();
+        let products = data["products"].as_object().unwrap();
+        let out = render(products, &HashMap::new(), "enchanted diamond", &args).unwrap();
         let first = out.lines().nth(1).unwrap();
         assert_eq!(
             first,

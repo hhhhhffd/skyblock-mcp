@@ -67,6 +67,39 @@ pub async fn page(app: &App, args: &WikiPageArgs) -> Result<String> {
     render_page(title, &text, args.section.as_deref(), args.offset)
 }
 
+/// The title of the wiki page that `term` names or redirects to, if there is one.
+pub async fn redirect(app: &App, term: &str) -> Result<Option<String>> {
+    let term = term.trim();
+    // `|` would ask for several titles at once; such text is no slang anyway.
+    if term.is_empty() || term.len() > 60 || term.contains(['|', '#', '[', ']', '{', '}']) {
+        return Ok(None);
+    }
+    // Redirects are case sensitive past the first letter, abbreviations are often in capitals.
+    for variant in [term.to_string(), term.to_uppercase()] {
+        let body = api(
+            app,
+            &[
+                ("action", "query"),
+                ("redirects", "1"),
+                ("titles", &variant),
+            ],
+        )
+        .await?;
+        if let Some(title) = page_title(&body) {
+            return Ok(Some(title));
+        }
+    }
+    Ok(None)
+}
+
+fn page_title(body: &Value) -> Option<String> {
+    let page = &body["query"]["pages"][0];
+    if page["missing"] == true || page["invalid"] == true {
+        return None;
+    }
+    page["title"].as_str().map(str::to_string)
+}
+
 async fn api(app: &App, params: &[(&str, &str)]) -> Result<Value> {
     let url = reqwest::Url::parse_with_params(
         &format!("{SITE}/api.php"),

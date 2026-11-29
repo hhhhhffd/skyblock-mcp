@@ -14,5 +14,6 @@ pub mod networth;
 pub mod overview;
 pub mod pets;
 pub mod skills;
+pub mod slang;
 pub mod slayers;
 pub mod wiki;

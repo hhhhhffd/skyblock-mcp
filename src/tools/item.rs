@@ -8,12 +8,19 @@ use serde_json::Value;
 use crate::{
     App,
     args::{SearchArgs, limit},
-    format::{finish, num, paged, squash, strip_codes, title},
+    format::{finish, matches, num, paged, squash, strip_codes, title},
+    tools::slang,
 };
 
 pub async fn run(app: &App, args: &SearchArgs) -> Result<String> {
     let data = app.hypixel.items(args.force).await?;
-    render(&data, args)
+    if squash(&args.query).is_empty() {
+        bail!("query must not be empty");
+    }
+    let all = data["items"]
+        .as_array()
+        .context("items response has no items")?;
+    slang::search(app, &args.query, |query| render(all, query, args)).await
 }
 
 /// Item id to display name, from the items resource.
@@ -26,32 +33,18 @@ pub fn names(items: &Value) -> HashMap<&str, String> {
         .collect()
 }
 
-fn render(data: &Value, args: &SearchArgs) -> Result<String> {
-    let items = data["items"]
-        .as_array()
-        .context("items response has no items")?;
-    let query = squash(&args.query);
-    if query.is_empty() {
-        bail!("query must not be empty");
-    }
+/// `None` when no item matches.
+fn render(items: &[Value], query: &str, args: &SearchArgs) -> Option<String> {
     let name = |i: &Value| strip_codes(i["name"].as_str().unwrap_or_default());
-    let exact = |i: &Value| {
-        name(i).to_lowercase() == query
-            || i["id"]
-                .as_str()
-                .is_some_and(|id| id.to_lowercase() == query)
-    };
+    let id = |i: &Value| i["id"].as_str().unwrap_or_default().to_string();
+    let wanted = squash(query);
+    let exact = |i: &Value| squash(&name(i)) == wanted || squash(&id(i)) == wanted;
     let mut found: Vec<&Value> = items
         .iter()
-        .filter(|i| {
-            squash(&name(i)).contains(&query)
-                || i["id"]
-                    .as_str()
-                    .is_some_and(|id| squash(id).contains(&query))
-        })
+        .filter(|i| matches(&name(i), query) || matches(&id(i), query))
         .collect();
     if found.is_empty() {
-        bail!("no item matches '{}'", args.query);
+        return None;
     }
     found.sort_by_key(|i| (!exact(i), name(i)));
 
@@ -80,5 +73,5 @@ fn render(data: &Value, args: &SearchArgs) -> Result<String> {
         rows.push(line);
     }
     paged(&mut lines, &rows, args.offset, limit(args.limit, 10));
-    Ok(finish(lines))
+    Some(finish(lines))
 }

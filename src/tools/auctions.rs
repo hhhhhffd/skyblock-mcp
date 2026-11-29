@@ -1,6 +1,6 @@
 //! Search over active BIN auctions, including the upgrades on each listed item.
 
-use std::{sync::Arc, time::Duration};
+use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
 use anyhow::{Context, Result, bail};
 use serde_json::Value;
@@ -10,8 +10,9 @@ use crate::{
     App,
     args::{AuctionArgs, limit},
     cache::Cache,
-    format::{finish, num, paged, squash, title},
+    format::{finish, matches, num, paged, squash, title},
     inventory::{self, Item},
+    tools::slang,
 };
 
 const TTL: Duration = Duration::from_secs(60);
@@ -19,6 +20,19 @@ const PARALLEL_PAGES: usize = 8;
 const MAX_PAGES: u64 = 500;
 /// Upgrades printed per listing besides the ones asked for.
 const UPGRADES_SHOWN: usize = 6;
+/// Upgrades listed when a wanted one is on no listing.
+const UPGRADES_SEEN: usize = 15;
+const RARITIES: [&str; 9] = [
+    "common",
+    "uncommon",
+    "rare",
+    "epic",
+    "legendary",
+    "mythic",
+    "divine",
+    "special",
+    "very special",
+];
 
 #[derive(Debug, Default)]
 pub struct Listing {
@@ -50,6 +64,11 @@ pub async fn run(app: &Arc<App>, args: &AuctionArgs) -> Result<String> {
     if squash(&args.query).is_empty() {
         bail!("query must not be empty");
     }
+    if let Some(rarity) = &args.rarity
+        && !RARITIES.iter().any(|r| squash(r) == squash(rarity))
+    {
+        bail!("unknown rarity, use one of: {}", RARITIES.join(", "));
+    }
     let listings = app
         .auctions
         .cache
@@ -59,7 +78,10 @@ pub async fn run(app: &Arc<App>, args: &AuctionArgs) -> Result<String> {
         .duration_since(std::time::UNIX_EPOCH)
         .context("system clock is before 1970")?
         .as_millis() as u64;
-    Ok(render(&listings, args, now))
+    slang::search(app, &args.query, |query| {
+        render(&listings, args, query, now)
+    })
+    .await
 }
 
 /// Downloads every page and keeps the BIN listings, sorted by price.
@@ -122,9 +144,17 @@ fn parse(page: &Value) -> Vec<Listing> {
         .collect()
 }
 
-/// Named upgrades first, then ultimate enchantments, then the rest by level.
+/// Named upgrades, reforge and held pet item first, then ultimate enchantments, then the rest by
+/// level.
 fn upgrades(item: &Item) -> Vec<String> {
     let mut all = item.upgrades.clone();
+    all.extend(item.reforge.iter().map(|r| format!("{r} reforge")));
+    all.extend(
+        item.lore
+            .iter()
+            .filter_map(|line| line.trim().strip_prefix("Held Item: "))
+            .map(|held| format!("holds {held}")),
+    );
     let (ultimate, normal): (Vec<_>, Vec<_>) = item
         .enchantments
         .iter()
@@ -138,18 +168,58 @@ fn upgrades(item: &Item) -> Vec<String> {
     all
 }
 
-/// Whether the upgrade satisfies a wanted term. A term ending in a level must match it exactly,
-/// so "sharpness 1" does not accept "Sharpness 10".
+/// Whether the upgrade satisfies a wanted term. A term ending in a level names the upgrade
+/// exactly, so "protection 5" accepts neither "Projectile Protection 5" nor "Protection 50".
 fn satisfies(upgrade: &str, wanted: &str) -> bool {
-    if wanted.ends_with(|c: char| c.is_ascii_digit()) {
-        squash(upgrade).ends_with(&squash(wanted))
-    } else {
-        squash(upgrade).contains(&squash(wanted))
+    if !wanted.ends_with(|c: char| c.is_ascii_digit()) {
+        return matches(upgrade, wanted);
     }
+    let (upgrade, wanted) = (squash(upgrade), squash(wanted));
+    upgrade == wanted || upgrade.strip_prefix("ultimate") == Some(wanted.as_str())
 }
 
-fn render(listings: &[Listing], args: &AuctionArgs, now: u64) -> String {
-    let query = squash(&args.query);
+/// Listings of items called `query` (name or id, pets by pet type).
+fn named<'a>(listings: &'a [Listing], query: &str, now: u64) -> Vec<&'a Listing> {
+    let mut found: Vec<&Listing> = listings
+        .iter()
+        .filter(|l| l.end > now && (matches(&l.name, query) || matches(&l.id, query)))
+        .collect();
+    // "golden_dragon" means the pet, not the skins and fragments that contain those words.
+    let wanted = squash(query);
+    if found.iter().any(|l| squash(&l.id) == wanted) {
+        found.retain(|l| squash(&l.id) == wanted);
+    }
+    found
+}
+
+/// `epic ender dragon` -> `("epic", "ender dragon")`.
+fn split_rarity(query: &str) -> Option<(&'static str, &str)> {
+    let query = query.trim();
+    // Longest first, so that "very special" is not read as an item called "very ...".
+    RARITIES.iter().rev().find_map(|rarity| {
+        let head = query.get(..rarity.len())?;
+        let rest = query.get(rarity.len()..)?;
+        (head.eq_ignore_ascii_case(rarity) && rest.starts_with(' ') && !squash(rest).is_empty())
+            .then(|| (*rarity, rest.trim()))
+    })
+}
+
+/// `None` when no item is called `query`.
+fn render(listings: &[Listing], args: &AuctionArgs, query: &str, now: u64) -> Option<String> {
+    let mut rarity = args.rarity.clone();
+    let mut items = named(listings, query, now);
+    // A rarity in front of the name ("epic ender dragon") is a filter, not part of the name.
+    if items.is_empty() {
+        let (found, name) = split_rarity(query)?;
+        if rarity.is_some() {
+            return None;
+        }
+        items = named(listings, name, now);
+        rarity = Some(found.to_string());
+    }
+    if items.is_empty() {
+        return None;
+    }
     let wanted: Vec<&str> = args
         .with
         .as_deref()
@@ -158,45 +228,69 @@ fn render(listings: &[Listing], args: &AuctionArgs, now: u64) -> String {
         .map(str::trim)
         .filter(|w| !w.is_empty())
         .collect();
-    let mut found: Vec<&Listing> = listings
+    let unknown: Vec<&str> = wanted
         .iter()
+        .copied()
+        .filter(|w| {
+            !items
+                .iter()
+                .any(|l| l.upgrades.iter().any(|u| satisfies(u, w)))
+        })
+        .collect();
+    if !unknown.is_empty() {
+        return Some(format!(
+            "no listing of '{query}' has: {}. Upgrades seen on it: {}",
+            unknown.join(", "),
+            common_upgrades(&items)
+        ));
+    }
+    let found: Vec<&Listing> = items
+        .into_iter()
         .filter(|l| {
-            l.end > now
-                && (squash(&l.name).contains(&query) || squash(&l.id).contains(&query))
+            rarity
+                .as_deref()
+                .is_none_or(|r| squash(&l.tier) == squash(r))
                 && args.min_stars.is_none_or(|min| l.stars >= min)
                 && wanted
                     .iter()
                     .all(|w| l.upgrades.iter().any(|u| satisfies(u, w)))
         })
         .collect();
-    // "golden_dragon" means the pet, not the skins and fragments that contain those words.
-    let is_exact = |l: &&Listing| squash(&l.id) == query;
-    let mut related = 0;
-    if found.iter().any(is_exact) {
-        let total = found.len();
-        found.retain(is_exact);
-        related = total - found.len();
-    }
     let Some(lowest) = found.first() else {
-        return format!(
-            "no active BIN auction matches '{}' with these filters",
-            args.query
-        );
+        return Some(format!(
+            "no active BIN auction of '{query}' passes these filters"
+        ));
     };
+    let rarity = rarity.map_or_else(String::new, |r| format!(" of rarity {r}"));
     let mut lines = vec![format!(
-        "{} BIN match(es), lowest {} ({})",
+        "{} BIN match(es){rarity}, lowest {} ({})",
         found.len(),
         num(lowest.price),
         lowest.name
     )];
-    if related > 0 {
-        lines.push(format!(
-            "exact id matches only; {related} other listing(s) merely contain the text"
-        ));
-    }
     let rows: Vec<String> = found.iter().map(|l| row(l, &wanted, now)).collect();
     paged(&mut lines, &rows, args.offset, limit(args.limit, 10));
-    finish(lines)
+    Some(finish(lines))
+}
+
+/// The upgrades found on the most listings.
+fn common_upgrades(listings: &[&Listing]) -> String {
+    let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
+    for upgrade in listings.iter().flat_map(|l| &l.upgrades) {
+        *counts.entry(upgrade).or_default() += 1;
+    }
+    let mut counts: Vec<(&str, usize)> = counts.into_iter().collect();
+    counts.sort_by_key(|(_, count)| std::cmp::Reverse(*count));
+    let names: Vec<&str> = counts
+        .into_iter()
+        .take(UPGRADES_SEEN)
+        .map(|(name, _)| name)
+        .collect();
+    if names.is_empty() {
+        "none".to_string()
+    } else {
+        names.join(", ")
+    }
 }
 
 fn row(listing: &Listing, wanted: &[&str], now: u64) -> String {
@@ -243,6 +337,7 @@ mod tests {
         AuctionArgs {
             query: query.into(),
             with: None,
+            rarity: None,
             min_stars: None,
             limit: None,
             offset: 0,
@@ -257,7 +352,7 @@ mod tests {
             {"item_name": "Hyperion", "bin": false, "starting_bid": 1, "end": 120000},
             {"item_name": "Heroic Hyperion", "bin": true, "starting_bid": 800000000, "end": 0}
         ]});
-        let out = render(&parse(&page), &args("hyperion"), 60_000);
+        let out = render(&parse(&page), &args("hyperion"), "hyperion", 60_000).unwrap();
         assert_eq!(
             out,
             "1 BIN match(es), lowest 900M (Hyperion)\n900M | Hyperion LEGENDARY | ends in 1m"
@@ -282,9 +377,37 @@ mod tests {
         let mut query = args("aspect_of_the_void");
         query.with = Some("Ether Transmission, sharpness 1".into());
         query.min_stars = Some(5);
-        let out = render(&listings, &query, 0);
+        let out = render(&listings, &query, "aspect_of_the_void", 0).unwrap();
         assert!(out.starts_with("1 BIN match(es), lowest 2"), "{out}");
         assert!(out.contains("stars 5 | ether transmission, Sharpness 1"));
         assert_eq!(duration(100_000_000), "1d 3h");
+    }
+
+    #[test]
+    fn reads_rarity_levels_and_unknown_upgrades() {
+        let pet = |tier: &str, upgrades: &[&str]| Listing {
+            name: "[Lvl 1] Ender Dragon".into(),
+            id: "ENDER_DRAGON".into(),
+            tier: tier.into(),
+            price: 1.0,
+            end: 100,
+            upgrades: upgrades.iter().map(|u| u.to_string()).collect(),
+            ..Default::default()
+        };
+        let listings = [
+            pet("EPIC", &["Projectile Protection 5"]),
+            pet("LEGENDARY", &[]),
+        ];
+        let mut query = args("epic ender dragon");
+        let out = render(&listings, &query, &query.query.clone(), 0).unwrap();
+        assert!(out.starts_with("1 BIN match(es) of rarity epic"), "{out}");
+        query.with = Some("protection 5".into());
+        let out = render(&listings, &query, &query.query.clone(), 0).unwrap();
+        assert!(
+            out.contains("has: protection 5. Upgrades seen on it: Projectile Protection 5"),
+            "{out}"
+        );
+        assert!(satisfies("Ultimate Wise 5", "wise 5"));
+        assert!(render(&listings, &query, "hyperion", 0).is_none());
     }
 }

@@ -111,6 +111,13 @@ pub struct ForumThreadArgs {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct SlangArgs {
+    /// The word or phrase as the player wrote it, in Latin letters.
+    pub query: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct GuideArgs {
     /// "overview", "profile", "market", "wiki", "forum" or "context". Omit for the topic list and basics.
     pub topic: Option<String>,
@@ -156,6 +163,8 @@ pub struct AuctionArgs {
     pub query: String,
     /// Comma separated upgrades the item must all have, e.g. "ether transmission, sharpness 7, recomb".
     pub with: Option<String>,
+    /// Item or pet rarity: common, uncommon, rare, epic, legendary, mythic, divine, special, very special.
+    pub rarity: Option<String>,
     /// Minimum number of stars.
     pub min_stars: Option<u32>,
     /// Maximum results, 1 to 50 (default 10).
