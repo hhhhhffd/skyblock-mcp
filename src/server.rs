@@ -12,8 +12,8 @@ use rmcp::{
 use crate::{
     App,
     args::{
-        AuctionArgs, ForumSearchArgs, ForumThreadArgs, GuideArgs, ListArgs, PlayerArgs, SearchArgs,
-        SectionArgs, SlangArgs, WikiPageArgs, WikiSearchArgs,
+        AuctionArgs, BazaarArgs, ForumSearchArgs, ForumThreadArgs, GuideArgs, ListArgs, PlayerArgs,
+        SearchArgs, SectionArgs, SlangArgs, WikiPageArgs, WikiSearchArgs,
     },
     format, tools,
 };
@@ -152,15 +152,15 @@ impl SkyblockServer {
     }
 
     #[tool(
-        description = "Bazaar prices: instant buy/sell, spread, weekly volume.",
+        description = "Bazaar prices: instant buy/sell, spread, weekly volume. An exact name or id, or a single match, also shows its order book (buy orders and sell offers, with totals); `depth` sets its levels, `min_sell` and `max_buy` count the items that trade at a price.",
         annotations(read_only_hint = true)
     )]
-    async fn bazaar(&self, Parameters(args): Parameters<SearchArgs>) -> CallToolResult {
+    async fn bazaar(&self, Parameters(args): Parameters<BazaarArgs>) -> CallToolResult {
         respond(tools::bazaar::run(&self.app, &args).await)
     }
 
     #[tool(
-        description = "Active BIN auctions by item name or id, cheapest first (lowest BIN). Shows stars, enchantments and upgrades; filter with `with` (enchantments, upgrades, reforge, held pet item), `rarity` and `min_stars`.",
+        description = "Active BIN auctions by item name or id, cheapest first (lowest BIN). Shows stars, dungeon quality and floor, enchantments and upgrades, and a /viewauction command per listing; filter with `with` (enchantments, upgrades, reforge, held pet item), `rarity`, `min_stars`, `quality` and `floor`.",
         annotations(read_only_hint = true)
     )]
     async fn auctions(&self, Parameters(args): Parameters<AuctionArgs>) -> CallToolResult {

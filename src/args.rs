@@ -82,6 +82,28 @@ pub struct SearchArgs {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct BazaarArgs {
+    /// Required. Item name or id, case-insensitive substring (e.g. "enchanted diamond"). An exact name or id, or a single match, also shows its order book.
+    #[serde(default)]
+    pub query: String,
+    /// Order book levels per side, 1 to 30 (default 10). Needs one product.
+    pub depth: Option<usize>,
+    /// Price per item. Counts the items that can be instasold at this price or more, from the buy orders. Needs one product.
+    pub min_sell: Option<f64>,
+    /// Price per item. Counts the items that can be instabought at this price or less, from the sell offers. Needs one product.
+    pub max_buy: Option<f64>,
+    /// Maximum results, 1 to 50 (default 10).
+    pub limit: Option<usize>,
+    /// Results to skip.
+    #[serde(default)]
+    pub offset: usize,
+    /// Bypass the cache and fetch fresh data.
+    #[serde(default)]
+    pub force: bool,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct WikiSearchArgs {
     /// Required. Words to search for.
     #[serde(default)]
@@ -201,6 +223,10 @@ pub struct AuctionArgs {
     pub rarity: Option<String>,
     /// Minimum number of stars.
     pub min_stars: Option<u32>,
+    /// Minimum dungeon quality, 0 to 50.
+    pub quality: Option<u32>,
+    /// Dungeon floor the item dropped on: F1 to F7, M1 to M7 or E. F4 to F7 are the same tiers as M1 to M4, so F7 also matches M4.
+    pub floor: Option<String>,
     /// Maximum results, 1 to 50 (default 10).
     pub limit: Option<usize>,
     /// Results to skip.
@@ -280,6 +306,7 @@ mod tests {
             value["required"].as_array().cloned().unwrap_or_default()
         };
         assert!(required_in(schema_for!(SearchArgs)).is_empty());
+        assert!(required_in(schema_for!(BazaarArgs)).is_empty());
         assert!(required_in(schema_for!(AuctionArgs)).is_empty());
         assert!(required_in(schema_for!(WikiSearchArgs)).is_empty());
         assert!(required_in(schema_for!(WikiPageArgs)).is_empty());

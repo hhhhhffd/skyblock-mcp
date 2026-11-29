@@ -11,7 +11,7 @@ use crate::{
     args::{AuctionArgs, check_text, latin, limit},
     cache::Cache,
     format::{check_length, finish, matches, num, paged, squash, title},
-    inventory::{self, Item, enchant_name, game_term},
+    inventory::{self, Item, enchant_name, floor_name, floor_tier, game_term},
     tools::slang::{self, Market},
 };
 
@@ -46,6 +46,13 @@ pub struct Listing {
     stars: u32,
     /// Enchantments and other upgrades, most notable first.
     upgrades: Vec<String>,
+    /// Auction uuid as 128-bit number, shown as `/viewauction`. Compact: the index holds many
+    /// listings.
+    uuid: Option<u128>,
+    /// Dungeon quality, 0 to 50.
+    quality: Option<u32>,
+    /// Dungeon floor, see `inventory::floor_name`.
+    floor_tier: Option<u32>,
 }
 
 pub struct Index {
@@ -65,11 +72,7 @@ pub async fn run(app: &Arc<App>, args: &AuctionArgs) -> Result<String> {
     if squash(&args.query).is_empty() {
         bail!("query must not be empty");
     }
-    if let Some(rarity) = &args.rarity
-        && !RARITIES.iter().any(|r| squash(r) == squash(rarity))
-    {
-        bail!("unknown rarity, use one of: {}", RARITIES.join(", "));
-    }
+    check_filters(args)?;
     let listings = app
         .auctions
         .cache
@@ -85,6 +88,21 @@ pub async fn run(app: &Arc<App>, args: &AuctionArgs) -> Result<String> {
         render(&listings, args, query, now)
     })
     .await
+}
+
+/// Rejects filter values no listing can match, naming the ones accepted.
+fn check_filters(args: &AuctionArgs) -> Result<()> {
+    if let Some(rarity) = &args.rarity
+        && !RARITIES.iter().any(|r| squash(r) == squash(rarity))
+    {
+        bail!("unknown rarity, use one of: {}", RARITIES.join(", "));
+    }
+    if let Some(floor) = &args.floor
+        && floor_tier(floor).is_none()
+    {
+        bail!("unknown floor {floor}, use F1 to F7, M1 to M7 or E");
+    }
+    Ok(())
 }
 
 /// Downloads every page and keeps the BIN listings, sorted by price.
@@ -153,8 +171,14 @@ fn parse(page: &Value) -> Vec<Listing> {
                 }
                 listing.stars = item.stars;
                 listing.upgrades = upgrades(&item);
+                listing.quality = item.quality;
+                listing.floor_tier = item.floor_tier;
                 listing.id = item.pet_type.unwrap_or(item.id);
             }
+            // The API writes the uuid as 32 hex digits, the form `/viewauction` takes.
+            listing.uuid = a["uuid"]
+                .as_str()
+                .and_then(|uuid| u128::from_str_radix(uuid, 16).ok());
             Some(listing)
         })
         .collect()
@@ -232,35 +256,98 @@ pub fn split_rarity(query: &str) -> Option<(&'static str, &str)> {
     })
 }
 
-/// `None` when no item is called `query`.
-fn render(listings: &[Listing], args: &AuctionArgs, query: &str, now: u64) -> Option<String> {
-    let mut rarity = args.rarity.clone();
+/// The listings called `query` and the rarity in force: `rarity`, or the one written in front of
+/// the name. Empty when no item is called `query`.
+fn named_items<'a>(
+    listings: &'a [Listing],
+    query: &str,
+    rarity: Option<&str>,
+    now: u64,
+) -> Result<(Option<String>, Vec<&'a Listing>)> {
+    let mut rarity = rarity.map(str::to_string);
     let mut items = named(listings, query, now);
     // A rarity in front of the name ("epic ender dragon") is a filter, not part of the name.
     if items.is_empty() {
-        let (found, name) = split_rarity(query)?;
+        let Some((found, name)) = split_rarity(query) else {
+            return Ok((rarity, items));
+        };
         items = named(listings, name, now);
         if let Some(asked) = &rarity
             && squash(asked) != squash(found)
             && !items.is_empty()
         {
-            return Some(format!(
-                "the query says {found} but rarity is {asked}: pass only one of them"
-            ));
+            bail!("the query says {found} but rarity is {asked}: pass only one of them");
         }
         rarity = Some(found.to_string());
     }
-    if items.is_empty() {
-        return None;
-    }
-    let asked: Vec<&str> = args
-        .with
-        .as_deref()
-        .unwrap_or_default()
+    Ok((rarity, items))
+}
+
+/// The upgrade terms of `with`, as written.
+fn asked_upgrades(with: Option<&str>) -> Vec<&str> {
+    with.unwrap_or_default()
         .split(',')
         .map(str::trim)
         .filter(|w| !w.is_empty())
+        .collect()
+}
+
+/// The listings of `items` that have the rarity, stars, quality, floor and upgrades asked for,
+/// in the order of `items`. `check_filters` has rejected unknown floors before this runs.
+fn passing<'a>(
+    items: &[&'a Listing],
+    rarity: Option<&str>,
+    args: &AuctionArgs,
+    terms: &[String],
+) -> Vec<&'a Listing> {
+    let floor = args.floor.as_deref().and_then(floor_tier);
+    items
+        .iter()
+        .copied()
+        .filter(|l| {
+            rarity.is_none_or(|r| squash(&l.tier) == squash(r))
+                && args.min_stars.is_none_or(|min| l.stars >= min)
+                && args
+                    .quality
+                    .is_none_or(|min| l.quality.is_some_and(|q| q >= min))
+                && floor.is_none_or(|tier| l.floor_tier == Some(tier))
+                && terms
+                    .iter()
+                    .all(|w| l.upgrades.iter().any(|u| satisfies(u, w)))
+        })
+        .collect()
+}
+
+/// The lowest BIN listing that `args` asks for, for the price watcher. Uses the same filters as
+/// the search output.
+// Used by the price watcher, which is not built yet.
+#[allow(dead_code)]
+pub fn cheapest<'a>(
+    listings: &'a [Listing],
+    args: &AuctionArgs,
+    now: u64,
+) -> Result<Option<&'a Listing>> {
+    check_filters(args)?;
+    let (rarity, items) = named_items(listings, &args.query, args.rarity.as_deref(), now)?;
+    let terms: Vec<String> = asked_upgrades(args.with.as_deref())
+        .into_iter()
+        .map(game_term)
         .collect();
+    Ok(passing(&items, rarity.as_deref(), args, &terms)
+        .first()
+        .copied())
+}
+
+/// `None` when no item is called `query`.
+fn render(listings: &[Listing], args: &AuctionArgs, query: &str, now: u64) -> Option<String> {
+    let (rarity, items) = match named_items(listings, query, args.rarity.as_deref(), now) {
+        Ok(named) => named,
+        Err(error) => return Some(error.to_string()),
+    };
+    if items.is_empty() {
+        return None;
+    }
+    let asked = asked_upgrades(args.with.as_deref());
     let terms: Vec<String> = asked.iter().map(|w| game_term(w)).collect();
     let wanted: Vec<&str> = terms.iter().map(String::as_str).collect();
     let unknown: Vec<&str> = asked
@@ -280,18 +367,7 @@ fn render(listings: &[Listing], args: &AuctionArgs, query: &str, now: u64) -> Op
             common_upgrades(&items)
         ));
     }
-    let found: Vec<&Listing> = items
-        .into_iter()
-        .filter(|l| {
-            rarity
-                .as_deref()
-                .is_none_or(|r| squash(&l.tier) == squash(r))
-                && args.min_stars.is_none_or(|min| l.stars >= min)
-                && wanted
-                    .iter()
-                    .all(|w| l.upgrades.iter().any(|u| satisfies(u, w)))
-        })
-        .collect();
+    let found = passing(&items, rarity.as_deref(), args, &terms);
     let Some(lowest) = found.first() else {
         return Some(format!(
             "no active BIN auction of '{query}' passes these filters"
@@ -334,6 +410,16 @@ fn row(listing: &Listing, wanted: &[&str], now: u64) -> String {
     if listing.stars > 0 {
         line.push_str(&format!(" | stars {}", listing.stars));
     }
+    let mut dungeon = Vec::new();
+    if let Some(quality) = listing.quality {
+        dungeon.push(format!("q {quality}/50"));
+    }
+    if let Some(tier) = listing.floor_tier {
+        dungeon.push(floor_name(tier));
+    }
+    if !dungeon.is_empty() {
+        line.push_str(&format!(" | {}", dungeon.join(" ")));
+    }
     let (asked, other): (Vec<&String>, Vec<&String>) = listing
         .upgrades
         .iter()
@@ -351,6 +437,9 @@ fn row(listing: &Listing, wanted: &[&str], now: u64) -> String {
         }
     }
     line.push_str(&format!(" | ends in {}", duration(listing.end - now)));
+    if let Some(uuid) = listing.uuid {
+        line.push_str(&format!(" | /viewauction {uuid:032x}"));
+    }
     line
 }
 
@@ -375,10 +464,58 @@ mod tests {
             with: None,
             rarity: None,
             min_stars: None,
+            quality: None,
+            floor: None,
             limit: None,
             offset: 0,
             force: false,
         }
+    }
+
+    #[test]
+    fn shows_dungeon_quality_floor_and_the_view_command() {
+        let page = json!({"auctions": [{
+            "item_name": "Terminator", "tier": "EPIC", "bin": true, "starting_bid": 5,
+            "end": 120000, "uuid": "00000000000000000000000000000abc"
+        }]});
+        let mut listings = parse(&page);
+        listings[0].quality = Some(50);
+        listings[0].floor_tier = Some(10);
+        let out = render(&listings, &args("terminator"), "terminator", 60_000).unwrap();
+        assert_eq!(
+            out.lines().nth(1).unwrap(),
+            "5 | Terminator EPIC | q 50/50 M7 | ends in 1m | /viewauction 00000000000000000000000000000abc"
+        );
+    }
+
+    #[test]
+    fn filters_by_quality_and_floor() {
+        let listing = |price: f64, quality, floor_tier| Listing {
+            name: "Hyperion".into(),
+            tier: "LEGENDARY".into(),
+            price,
+            end: 100_000_000,
+            quality,
+            floor_tier,
+            ..Default::default()
+        };
+        let listings = [
+            listing(1.0, Some(40), Some(10)),
+            listing(2.0, Some(50), Some(7)),
+            listing(3.0, None, None),
+        ];
+        let mut query = args("hyperion");
+        query.quality = Some(45);
+        assert_eq!(cheapest(&listings, &query, 0).unwrap().unwrap().price, 2.0);
+        query.quality = None;
+        query.floor = Some("m7".into());
+        let out = render(&listings, &query, "hyperion", 0).unwrap();
+        assert!(out.starts_with("1 BIN match(es)"), "{out}");
+        assert!(out.contains("| q 40/50 M7 |"), "{out}");
+        query.floor = Some("F6".into());
+        assert!(cheapest(&listings, &query, 0).unwrap().is_none());
+        query.floor = Some("nowhere".into());
+        assert!(cheapest(&listings, &query, 0).is_err());
     }
 
     #[test]
