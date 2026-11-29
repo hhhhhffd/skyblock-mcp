@@ -71,6 +71,8 @@ scripts/call.sh bazaar '{"query":"enchanted diamond"}'
 
 `skyblock-networth` читает только `NETWORTH_ADDR` (по умолчанию `127.0.0.1:8788`).
 
+После поиска по аукционам `skyblock-mcp` держит около 230 МБ; с `MALLOC_ARENA_MAX=2` (есть в `.env.example`) — около 110 МБ.
+
 ## Подключение к Claude
 
 1. Запустить оба бинаря на сервере и направить туннель на `http://127.0.0.1:8787`.
