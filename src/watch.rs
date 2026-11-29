@@ -469,7 +469,7 @@ async fn check_bazaar(
     let product_data = data["products"]
         .get(product)
         .with_context(|| format!("{name} is not in the bazaar response"))?;
-    let reach = bazaar::liquidity(product_data, side, price);
+    let reach = bazaar::liquidity(product_data, side, price)?;
     let (verb, bound) = trade_words(side);
     let more = if reach.all_levels { "at least " } else { "" };
     let summary = format!(

@@ -81,20 +81,30 @@ pub fn names_product(
     !matching(products, names, query).is_empty()
 }
 
-/// The product a watch means by `query`: the exact name or id, or the only match.
+/// The product `query` names exactly: the one whose id is `query`, else the only one whose name is.
+/// A name shared by several products names none of them.
+fn exact<'a, 'p>(found: &'p [Product<'a>], query: &str) -> Option<&'p Product<'a>> {
+    let wanted = squash(query);
+    let by_id: Vec<&Product> = found.iter().filter(|p| squash(p.id) == wanted).collect();
+    if let [product] = by_id.as_slice() {
+        return Some(product);
+    }
+    let by_name: Vec<&Product> = found.iter().filter(|p| squash(&p.name) == wanted).collect();
+    match by_name.as_slice() {
+        [product] => Some(product),
+        _ => None,
+    }
+}
+
+/// The product a watch means by `query`: the exact id or name, or the only match.
 pub fn watched_product(
     products: &Map<String, Value>,
     names: &HashMap<&str, String>,
     query: &str,
 ) -> Result<String> {
-    let mut found = matching(products, names, query);
-    let wanted = squash(query);
-    if found.len() > 1
-        && found
-            .iter()
-            .any(|p| squash(p.id) == wanted || squash(&p.name) == wanted)
-    {
-        found.retain(|p| squash(p.id) == wanted || squash(&p.name) == wanted);
+    let found = matching(products, names, query);
+    if let Some(product) = exact(&found, query) {
+        return Ok(product.id.to_string());
     }
     match found.as_slice() {
         [product] => Ok(product.id.to_string()),
@@ -121,17 +131,16 @@ fn render(
     if found.is_empty() {
         return None;
     }
-    let query = squash(query);
-    let is_exact = |p: &Product| squash(p.id) == query || squash(&p.name) == query;
-    // Exact matches first, then the most traded.
+    // The exact product first, then the most traded.
+    let exact_id = exact(&found, query).map(|p| p.id);
     found.sort_by_key(|p| {
         let volume = p.data["quick_status"]["sellMovingWeek"]
             .as_u64()
             .unwrap_or(0);
-        (!is_exact(p), std::cmp::Reverse(volume))
+        (Some(p.id) != exact_id, std::cmp::Reverse(volume))
     });
-    // The order book is shown for one product: the only match, or the only exact one.
-    let single = found.len() == 1 || found.iter().filter(|p| is_exact(p)).count() == 1;
+    // The order book is shown for one product: the only match, or the exact one.
+    let single = found.len() == 1 || exact_id.is_some();
     if !single && asks_book(args) {
         return Some(format!(
             "{} matches: min_sell, max_buy and depth need one product, name it exactly",
@@ -217,18 +226,22 @@ pub struct Liquidity {
     pub all_levels: bool,
 }
 
-/// Liquidity of one side of a product, as in the bazaar response, at `threshold`.
-pub fn liquidity(product: &Value, side: Side, threshold: f64) -> Liquidity {
+/// Liquidity of one side of a product, as in the bazaar response, at `threshold`. A response
+/// without that side is an error, not an empty book: an empty side is a list with no levels.
+pub fn liquidity(product: &Value, side: Side, threshold: f64) -> Result<Liquidity> {
+    if !product[side.summary()].is_array() {
+        bail!("bazaar response has no {} for this product", side.summary());
+    }
     let levels = levels(product, side);
     let reaching: Vec<&Level> = levels
         .iter()
         .filter(|level| side.reaches(level.price, threshold))
         .collect();
-    Liquidity {
+    Ok(Liquidity {
         best: levels.first().map(|level| level.price),
         items: reaching.iter().map(|level| level.amount).sum(),
         all_levels: !levels.is_empty() && reaching.len() == levels.len(),
-    }
+    })
 }
 
 /// Both sides of the order book of one product, with the thresholds asked for.
@@ -265,13 +278,17 @@ fn order_book(product: &Product, args: &BazaarArgs) -> Vec<String> {
     ));
     if let Some(min_sell) = args.min_sell {
         let label = format!("instasell at {min_sell:.1} or more");
-        let reach = liquidity(product.data, Side::InstaSell, min_sell);
-        lines.push(reach_line(&label, &reach));
+        lines.push(match liquidity(product.data, Side::InstaSell, min_sell) {
+            Ok(reach) => reach_line(&label, &reach),
+            Err(error) => format!("{label}: {error:#}"),
+        });
     }
     if let Some(max_buy) = args.max_buy {
         let label = format!("instabuy at {max_buy:.1} or less");
-        let reach = liquidity(product.data, Side::InstaBuy, max_buy);
-        lines.push(reach_line(&label, &reach));
+        lines.push(match liquidity(product.data, Side::InstaBuy, max_buy) {
+            Ok(reach) => reach_line(&label, &reach),
+            Err(error) => format!("{label}: {error:#}"),
+        });
     }
     lines
 }
@@ -461,21 +478,41 @@ mod tests {
 
     #[test]
     fn liquidity_reads_each_side_from_its_own_levels() {
-        let sell = liquidity(&diamond(), Side::InstaSell, 1000.0);
+        let sell = liquidity(&diamond(), Side::InstaSell, 1000.0).unwrap();
         assert_eq!(
             (sell.best, sell.items, sell.all_levels),
             (Some(1000.0), 10, false)
         );
-        let buy = liquidity(&diamond(), Side::InstaBuy, 1200.5);
+        let buy = liquidity(&diamond(), Side::InstaBuy, 1200.5).unwrap();
         assert_eq!(
             (buy.best, buy.items, buy.all_levels),
             (Some(1100.0), 300, true)
         );
-        let empty = liquidity(&json!({}), Side::InstaBuy, 1.0);
+        assert!(liquidity(&json!({}), Side::InstaBuy, 1.0).is_err());
+        let empty = liquidity(&json!({"buy_summary": []}), Side::InstaBuy, 1.0).unwrap();
         assert_eq!(
             (empty.best, empty.items, empty.all_levels),
             (None, 0, false)
         );
+    }
+
+    #[test]
+    fn unique_exact_id_wins_over_a_name_another_product_has() {
+        let data = json!({"products": {
+            "ENCHANTED_MELON": diamond(),
+            "MELON": diamond()
+        }});
+        let products = data["products"].as_object().unwrap();
+        let names = HashMap::from([("MELON", "Enchanted Melon".to_string())]);
+        assert_eq!(
+            watched_product(products, &names, "ENCHANTED_MELON").unwrap(),
+            "ENCHANTED_MELON"
+        );
+        let mut query = args("ENCHANTED_MELON");
+        query.depth = Some(5);
+        let out = render(products, &names, "ENCHANTED_MELON", &query).unwrap();
+        assert!(!out.starts_with("2 matches"), "{out}");
+        assert!(out.contains("buy orders"), "{out}");
     }
 
     #[test]
