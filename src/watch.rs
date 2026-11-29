@@ -58,6 +58,8 @@ const STATE_FILE: &str = "watch_state.json";
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Watch {
     pub id: u64,
+    /// Unix seconds the watch was created at.
+    pub created: i64,
     /// Unix seconds after which the watch is dropped.
     pub expires: i64,
     /// Keeps the watch after it fires; by default it fires once.
@@ -135,7 +137,11 @@ impl Target {
                 format!("auction {}: BIN at most {max_price}", args.query)
             }
             Target::Forge { all, .. } => {
-                format!("forge: {} process ready", if *all { "all" } else { "any" })
+                if *all {
+                    "forge: all processes ready".to_string()
+                } else {
+                    "forge: any process ready".to_string()
+                }
             }
             Target::Event {
                 name,
@@ -668,7 +674,7 @@ fn forge_update(watch: &mut Watch, all: bool, processes: &[Process], now: i64) -
 }
 
 /// Fires for the next occurrence starting between `LATE` seconds ago and `minutes_before` from now.
-/// At most one occurrence fires per check, so a long lead does not announce many at once.
+/// An occurrence that started before the watch was created is not news and never fires. At most one occurrence fires per check, so a long lead does not announce many at once.
 fn check_event(watch: &mut Watch, name: &str, minutes_before: i64, now: i64) -> Checked {
     let before = minutes_before * 60;
     let mut fired = Vec::new();
@@ -678,7 +684,7 @@ fn check_event(watch: &mut Watch, name: &str, minutes_before: i64, now: i64) -> 
         if occurrence.start > now + before {
             break;
         }
-        if occurrence.start > now - LATE {
+        if occurrence.start > now - LATE && occurrence.start >= watch.created {
             let key = occurrence.start.to_string();
             if !watch.seen.contains(&key) {
                 remember(&mut watch.seen, key, &HashSet::new());
@@ -927,6 +933,7 @@ mod tests {
     fn event_watch(repeat: bool) -> Watch {
         Watch {
             id: 0,
+            created: 0,
             expires: NOW + 3600,
             repeat,
             target: Target::Event {
@@ -1002,6 +1009,22 @@ mod tests {
                 .fired
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn an_event_that_started_before_the_watch_does_not_fire() {
+        let start = calendar::next_occurrence("Dark Auction", NOW)
+            .unwrap()
+            .start;
+        let mut watch = event_watch(false);
+        watch.created = start + 60;
+        assert!(
+            check_event(&mut watch, "Dark Auction", 0, start + 90)
+                .fired
+                .is_empty()
+        );
+        let next = check_event(&mut watch, "Dark Auction", 0, start + 3600);
+        assert_eq!(next.fired.len(), 1);
     }
 
     #[test]

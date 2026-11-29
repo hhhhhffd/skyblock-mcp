@@ -123,6 +123,7 @@ async fn create(app: &Arc<App>, args: &WatchArgs, now: i64) -> Result<String> {
     };
     let watch = Watch {
         id: 0,
+        created: now,
         expires: now + hours as i64 * 3600,
         repeat: args.repeat,
         target,
