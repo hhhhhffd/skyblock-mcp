@@ -11,7 +11,7 @@ use scraper::{ElementRef, Html, Selector};
 
 use crate::{
     App,
-    args::{ForumSearchArgs, ForumThreadArgs},
+    args::{ForumSearchArgs, ForumThreadArgs, required},
     cache::Cache,
     format::{finish, paged},
     html,
@@ -43,10 +43,8 @@ impl Forum {
 }
 
 pub async fn search(app: &App, args: &ForumSearchArgs) -> Result<String> {
+    required("query", &args.query, r#"{"query": "lily pad farm"}"#)?;
     let query = args.query.trim();
-    if query.is_empty() {
-        bail!("query must not be empty");
-    }
     let page = page_number(args.page)?;
     let document = result_page(app, args, query, page).await?;
     // Full text search lists posts, so one thread comes back page after page.
@@ -143,6 +141,7 @@ async fn run_search(app: &App, args: &ForumSearchArgs, query: &str, page: u32) -
 }
 
 pub async fn thread(app: &App, args: &ForumThreadArgs) -> Result<String> {
+    required("thread", &args.thread, r#"{"thread": "3045892"}"#)?;
     let id = thread_id(&args.thread)?;
     // A link to one post opens the page it is on, unless a page is asked for.
     let post = post_id(&args.thread).filter(|_| args.page.is_none());

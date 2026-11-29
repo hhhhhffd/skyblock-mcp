@@ -5,6 +5,7 @@ use serde_json::Value;
 
 use crate::{
     App,
+    args::required,
     format::{check_length, matches, squash, title},
     slang::{Glossary, distance},
     tools::{auctions::split_rarity, item, wiki},
@@ -12,6 +13,7 @@ use crate::{
 
 /// The `slang` tool: what a word or abbreviation means.
 pub async fn run(app: &App, query: &str) -> Result<String> {
+    required("query", query, r#"{"query": "edrag"}"#)?;
     let query = query.trim();
     if squash(query).is_empty() {
         bail!("query must not be empty");

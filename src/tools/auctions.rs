@@ -8,7 +8,7 @@ use tokio::task::JoinSet;
 
 use crate::{
     App,
-    args::{AuctionArgs, limit},
+    args::{AuctionArgs, limit, required},
     cache::Cache,
     format::{check_length, finish, matches, num, paged, squash, title},
     inventory::{self, Item, enchant_name, game_term},
@@ -61,6 +61,7 @@ impl Index {
 }
 
 pub async fn run(app: &Arc<App>, args: &AuctionArgs) -> Result<String> {
+    required("query", &args.query, r#"{"query": "aspect of the void"}"#)?;
     if squash(&args.query).is_empty() {
         bail!("query must not be empty");
     }

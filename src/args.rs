@@ -67,7 +67,8 @@ impl ListArgs {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SearchArgs {
-    /// Item name or id, case-insensitive substring (e.g. "enchanted diamond").
+    /// Required. Item name or id, case-insensitive substring (e.g. "enchanted diamond").
+    #[serde(default)]
     pub query: String,
     /// Maximum results, 1 to 50 (default 10).
     pub limit: Option<usize>,
@@ -82,7 +83,8 @@ pub struct SearchArgs {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct WikiSearchArgs {
-    /// Words to search for.
+    /// Required. Words to search for.
+    #[serde(default)]
     pub query: String,
     /// Maximum results, 1 to 50 (default 8).
     pub limit: Option<usize>,
@@ -94,7 +96,8 @@ pub struct WikiSearchArgs {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct WikiPageArgs {
-    /// Page title, as returned by wiki_search.
+    /// Required. Page title, as returned by wiki_search.
+    #[serde(default)]
     pub title: String,
     /// Section heading to read. Omit for the page start and the section list.
     pub section: Option<String>,
@@ -109,7 +112,8 @@ pub struct WikiPageArgs {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ForumSearchArgs {
-    /// A few English keywords, e.g. "lily pad farm".
+    /// Required. A few English keywords, e.g. "lily pad farm".
+    #[serde(default)]
     pub query: String,
     /// Search post texts too, not only thread titles. Broader but much noisier.
     #[serde(default)]
@@ -127,7 +131,8 @@ pub struct ForumSearchArgs {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ForumThreadArgs {
-    /// Thread id or link, as returned by forum_search (a post link opens its page).
+    /// Required. Thread id or link, as returned by forum_search (a post link opens its page).
+    #[serde(default)]
     pub thread: String,
     /// Thread page, from 1.
     pub page: Option<u32>,
@@ -139,7 +144,8 @@ pub struct ForumThreadArgs {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SlangArgs {
-    /// The word or phrase as the player wrote it, in Latin letters.
+    /// Required. The word or phrase as the player wrote it, in Latin letters.
+    #[serde(default)]
     pub query: String,
 }
 
@@ -186,7 +192,8 @@ fn non_blank(value: &Option<String>) -> Option<&str> {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AuctionArgs {
-    /// Item name or id, e.g. "aspect of the void" or "GOLDEN_DRAGON" (pets match by pet type).
+    /// Required. Item name or id, e.g. "aspect of the void" or "GOLDEN_DRAGON" (pets match by pet type).
+    #[serde(default)]
     pub query: String,
     /// Comma separated upgrades the item must all have, e.g. "ether transmission, sharpness 7, recomb".
     pub with: Option<String>,
@@ -204,7 +211,51 @@ pub struct AuctionArgs {
     pub force: bool,
 }
 
+/// Errors on a required text argument that is missing or blank, saying what to pass.
+pub fn required(field: &str, value: &str, example: &str) -> Result<()> {
+    if value.trim().is_empty() {
+        bail!("{field} is required, pass e.g. {example}");
+    }
+    Ok(())
+}
+
 /// Result count for list tools: `limit` clamped to 1..=50.
 pub fn limit(requested: Option<usize>, default: usize) -> usize {
     requested.unwrap_or(default).clamp(1, 50)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use schemars::schema_for;
+    use serde_json::json;
+
+    const EXAMPLE: &str = r#"{"query": "enchanted diamond"}"#;
+
+    #[test]
+    fn missing_or_blank_text_says_what_to_pass() {
+        let args: SearchArgs = serde_json::from_value(json!({})).unwrap();
+        let err = required("query", &args.query, EXAMPLE).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            r#"query is required, pass e.g. {"query": "enchanted diamond"}"#
+        );
+        assert!(required("query", "   ", EXAMPLE).is_err());
+        assert!(required("query", "sugar", EXAMPLE).is_ok());
+    }
+
+    #[test]
+    fn text_arguments_are_not_required_in_the_schema() {
+        let required_in = |schema| {
+            let value = serde_json::to_value(schema).unwrap();
+            value["required"].as_array().cloned().unwrap_or_default()
+        };
+        assert!(required_in(schema_for!(SearchArgs)).is_empty());
+        assert!(required_in(schema_for!(AuctionArgs)).is_empty());
+        assert!(required_in(schema_for!(WikiSearchArgs)).is_empty());
+        assert!(required_in(schema_for!(WikiPageArgs)).is_empty());
+        assert!(required_in(schema_for!(ForumSearchArgs)).is_empty());
+        assert!(required_in(schema_for!(ForumThreadArgs)).is_empty());
+        assert!(required_in(schema_for!(SlangArgs)).is_empty());
+    }
 }
