@@ -105,20 +105,30 @@ async fn hints(app: &App, market: Market, query: &str) -> Result<Vec<String>> {
     let bazaar = app.hypixel.bazaar(false).await?;
     let on_bazaar = |id: &str| bazaar["products"].get(id).is_some();
     let named = |id: &str, name: &str| matches(name, query) || matches(id, query);
+    // An exact name first: a query "Ender Dragon" must not point at "Neon BlueEnder Dragon".
+    let wanted = squash(query);
     let mut lines = Vec::new();
     let elsewhere = match market {
         Market::Auctions => names
             .iter()
             .filter(|(id, name)| on_bazaar(id) && named(id, name))
             .map(|(_, name)| name.as_str())
-            .min()
+            .min_by_key(|name| (squash(name) != wanted, *name))
             .map(|name| format!("{name} is traded on the bazaar: use the bazaar tool")),
-        Market::Bazaar => names
-            .iter()
-            .filter(|(id, name)| !on_bazaar(id) && named(id, name))
-            .map(|(_, name)| name.as_str())
-            .min()
-            .map(|name| format!("{name} is not a bazaar product: use the auctions tool")),
+        Market::Bazaar => {
+            let pets = app.neu.constants("pets.json").await?;
+            match pet_named(&pets, query) {
+                Some(pet) => Some(format!(
+                    "{pet} is a pet, not a bazaar product: use the auctions tool"
+                )),
+                None => names
+                    .iter()
+                    .filter(|(id, name)| !on_bazaar(id) && named(id, name))
+                    .map(|(_, name)| name.as_str())
+                    .min_by_key(|name| (squash(name) != wanted, *name))
+                    .map(|name| format!("{name} is not a bazaar product: use the auctions tool")),
+            }
+        }
         Market::Items => None,
     };
     lines.extend(elsewhere);
