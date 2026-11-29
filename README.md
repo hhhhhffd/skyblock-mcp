@@ -1,0 +1,79 @@
+# skyblock-mcp
+
+Приватный read-only MCP-сервер Hypixel SkyBlock для Claude (веб, мобильное приложение, Claude Code).
+
+Два процесса:
+
+- `skyblock-mcp` (Rust): MCP по Streamable HTTP, все тулы, кэш, лимит запросов;
+- `skyblock-networth` (Go, `networth/`): расчёт networth библиотекой
+  [SkyHelper-Networth-Go](https://github.com/SkyCryptWebsite/SkyHelper-Networth-Go) (MIT), слушает только loopback.
+
+## Тулы
+
+| Тул | Что отдаёт |
+|---|---|
+| `overview`, `skills`, `slayers`, `dungeons` | сводка профиля и прогресс |
+| `gear`, `inventory`, `accessories`, `pets` | предметы (нужен включённый Inventory API) |
+| `collections`, `minions`, `misc` | коллекции, миньоны, эссенция, киллы, Crimson Isle, Rift, bestiary |
+| `networth` | оценка по категориям |
+| `bazaar`, `auctions`, `item` | рынок и справочник предметов |
+| `wiki_search`, `wiki_page` | поиск и чтение community-вики |
+| `guide` | как пользоваться тулами и экономить контекст |
+
+Профильные тулы принимают `player` (ник или UUID, по умолчанию `SKYBLOCK_IGN`), `profile` и `force`.
+Каждый ответ ограничен примерно 4 КБ.
+
+Кэш: профиль, музей, garden и предметы по 15 с, Bazaar 20 с, аукционы 60 с, таблицы скиллов и коллекций 1 час,
+константы NEU 6 часов. `force=true` берёт свежие данные.
+
+## Сборка
+
+Нужны Rust 1.96+ и Go 1.26+ (сборка закреплена на `go1.26.4`, он скачается сам: зависимость `sonic`
+не поддерживает 1.27).
+
+```sh
+scripts/build.sh        # dist/skyblock-mcp и dist/skyblock-networth
+cargo test
+(cd networth && GOTOOLCHAIN=go1.26.4 go test ./...)
+```
+
+## Локальный запуск
+
+```sh
+cp .env.example .env    # заполнить; секрет: openssl rand -hex 32
+set -a; . ./.env; set +a
+dist/skyblock-networth &
+dist/skyblock-mcp
+scripts/call.sh list
+scripts/call.sh overview
+scripts/call.sh bazaar '{"query":"enchanted diamond"}'
+```
+
+`skyblock-networth` читает только `NETWORTH_ADDR` (по умолчанию `127.0.0.1:8788`).
+
+## Подключение к Claude
+
+1. Запустить оба бинаря на сервере и направить туннель на `http://127.0.0.1:8787`.
+2. Добавить публичный hostname туннеля в `MCP_ALLOWED_HOSTS`, иначе запросы будут отклонены с 403.
+3. В Claude: Settings → Connectors → Add custom connector, URL
+   `https://<hostname>/<MCP_SECRET_PATH>/mcp`, без OAuth.
+
+Секретный путь — единственная защита. Не публикуйте URL; для ротации поменяйте `MCP_SECRET_PATH`,
+перезапустите сервер и обновите коннектор. Cloudflare видит путь запроса, поэтому не включайте
+выгрузку логов запросов туда, куда не доверяете.
+
+## Ограничения
+
+- Networth и magical power — расчётные значения, они могут расходиться с игрой и SkyCrypt.
+- Список недостающих аксессуаров приблизительный.
+- Вики — `hypixelskyblock.minecraft.wiki`; официальная `wiki.hypixel.net` не отдаёт API серверам.
+- Ключ Hypixel: текст заявки в [HYPIXEL_APPLICATION.md](HYPIXEL_APPLICATION.md).
+
+## Источники
+
+Разбиение профиля на секции сделано по образцу [SkyCrypt](https://github.com/SkyCryptWebsite/SkyCrypt-Backend).
+Данные: Hypixel API, Mojang API,
+[NotEnoughUpdates-REPO](https://github.com/NotEnoughUpdates/NotEnoughUpdates-REPO),
+[SkyHelperBot/Prices](https://github.com/SkyHelperBot/Prices),
+[Hypixel SkyBlock Wiki](https://hypixelskyblock.minecraft.wiki) (CC BY-NC-SA).
+Проект не связан с Hypixel и Mojang.
