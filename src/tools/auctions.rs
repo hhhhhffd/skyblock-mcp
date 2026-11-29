@@ -1,6 +1,10 @@
 //! Search over active BIN auctions, including the upgrades on each listed item.
 
-use std::{collections::BTreeMap, sync::Arc, time::Duration};
+use std::{
+    collections::{BTreeMap, HashMap},
+    sync::Arc,
+    time::Duration,
+};
 
 use anyhow::{Context, Result, bail};
 use serde_json::Value;
@@ -105,6 +109,9 @@ pub fn check_filters(args: &AuctionArgs) -> Result<()> {
         && floor_tier(floor).is_none()
     {
         bail!("unknown floor {floor}, use F1 to F7, M1 to M7 or E");
+    }
+    if args.quality.is_some_and(|quality| quality > 50) {
+        bail!("quality is from 0 to 50");
     }
     Ok(())
 }
@@ -234,6 +241,120 @@ fn satisfies(upgrade: &str, wanted: &str) -> bool {
     upgrade == wanted || upgrade.strip_prefix("ultimate") == Some(wanted.as_str())
 }
 
+/// The SkyBlock id or pet type that `query` names, from the item list and the listings. A query
+/// that is the exact id or name of one item wins over items that only contain it, as in
+/// `watch create`: "hyperion" is HYPERION, not "Hyperion Skin". Also returns the rarity written in
+/// front of the name, if any, and the rarity asked for must agree with it.
+pub fn exact_item(
+    listings: &[Listing],
+    items: &HashMap<&str, String>,
+    query: &str,
+    rarity: Option<&str>,
+    now: u64,
+) -> Result<(String, Option<String>)> {
+    let mut text = query;
+    let mut rarity = rarity.map(str::to_string);
+    let mut found = candidates(listings, items, text, now);
+    if found.is_empty()
+        && let Some((prefix, name)) = split_rarity(query)
+    {
+        if let Some(asked) = &rarity
+            && squash(asked) != squash(prefix)
+        {
+            bail!("the query says {prefix} but rarity is {asked}: pass only one of them");
+        }
+        rarity = Some(prefix.to_string());
+        text = name;
+        found = candidates(listings, items, text, now);
+    }
+    let wanted = squash(text);
+    let exact: Vec<(&String, &String)> = found
+        .iter()
+        .filter(|(id, name)| squash(id) == wanted || squash(name) == wanted)
+        .collect();
+    let chosen = match (exact.as_slice(), found.len()) {
+        ([(id, _)], _) => id.to_string(),
+        ([], 1) => found.keys().next().context("one candidate")?.to_string(),
+        ([], 0) => bail!("no item called '{query}'"),
+        _ => {
+            let choices = if exact.is_empty() {
+                found.iter().collect::<Vec<_>>()
+            } else {
+                exact
+            };
+            bail!(
+                "'{query}' names {} items, name one exactly: {}",
+                choices.len(),
+                choices
+                    .iter()
+                    .map(|(id, name)| format!("{name} [{id}]"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        }
+    };
+    Ok((chosen, rarity))
+}
+
+/// Item id -> name for the items and the listings that `text` names.
+fn candidates(
+    listings: &[Listing],
+    items: &HashMap<&str, String>,
+    text: &str,
+    now: u64,
+) -> BTreeMap<String, String> {
+    let mut found: BTreeMap<String, String> = items
+        .iter()
+        .filter(|(id, name)| matches(name, text) || matches(id, text))
+        .map(|(id, name)| (id.to_string(), name.clone()))
+        .collect();
+    for listing in named(listings, text, now) {
+        if !listing.id.is_empty() {
+            found
+                .entry(listing.id.clone())
+                .or_insert_with(|| listing.name.clone());
+        }
+    }
+    found
+}
+
+/// Errors when no active listing of the item `id` has an upgrade asked for in `with`, naming the
+/// upgrades seen on it. An item with no active listing has nothing to check against.
+pub fn check_with(listings: &[Listing], id: &str, with: Option<&str>, now: u64) -> Result<()> {
+    let items: Vec<&Listing> = listings
+        .iter()
+        .filter(|l| l.end > now && l.id == id)
+        .collect();
+    if items.is_empty() {
+        return Ok(());
+    }
+    let asked = asked_upgrades(with);
+    let terms: Vec<String> = asked.iter().map(|w| game_term(w)).collect();
+    let unknown = unknown_upgrades(&items, &asked, &terms);
+    if unknown.is_empty() {
+        return Ok(());
+    }
+    bail!(
+        "no listing of '{id}' has: {}. Upgrades seen on it: {}",
+        unknown.join(", "),
+        common_upgrades(&items)
+    )
+}
+
+/// The asked upgrades that no listing has. `terms` are `asked` as the listings write them.
+fn unknown_upgrades<'a>(items: &[&Listing], asked: &[&'a str], terms: &[String]) -> Vec<&'a str> {
+    asked
+        .iter()
+        .zip(terms)
+        .filter(|(_, term)| {
+            !items
+                .iter()
+                .any(|l| l.upgrades.iter().any(|u| satisfies(u, term)))
+        })
+        .map(|(asked, _)| *asked)
+        .collect()
+}
+
 /// Listings of items called `query` (name or id, pets by pet type).
 fn named<'a>(listings: &'a [Listing], query: &str, now: u64) -> Vec<&'a Listing> {
     let mut found: Vec<&Listing> = listings
@@ -328,20 +449,24 @@ pub fn is_named(listings: &[Listing], rarity: Option<&str>, query: &str, now: u6
     named_items(listings, query, rarity, now).is_ok_and(|(_, items)| !items.is_empty())
 }
 
-/// The lowest BIN listing that `args` asks for, for the price watcher. Uses the same filters as
-/// the search output.
+/// The lowest BIN listing that `args` asks for, for the price watcher. `args.query` is the SkyBlock
+/// id or pet type from `exact_item`, so only listings of that exact item count. Uses the same
+/// filters as the search output.
 pub fn cheapest<'a>(
     listings: &'a [Listing],
     args: &AuctionArgs,
     now: u64,
 ) -> Result<Option<&'a Listing>> {
     check_filters(args)?;
-    let (rarity, items) = named_items(listings, &args.query, args.rarity.as_deref(), now)?;
+    let items: Vec<&Listing> = listings
+        .iter()
+        .filter(|l| l.end > now && l.id == args.query)
+        .collect();
     let terms: Vec<String> = asked_upgrades(args.with.as_deref())
         .into_iter()
         .map(game_term)
         .collect();
-    Ok(passing(&items, rarity.as_deref(), args, &terms)
+    Ok(passing(&items, args.rarity.as_deref(), args, &terms)
         .first()
         .copied())
 }
@@ -370,16 +495,7 @@ fn render(listings: &[Listing], args: &AuctionArgs, query: &str, now: u64) -> Op
     let asked = asked_upgrades(args.with.as_deref());
     let terms: Vec<String> = asked.iter().map(|w| game_term(w)).collect();
     let wanted: Vec<&str> = terms.iter().map(String::as_str).collect();
-    let unknown: Vec<&str> = asked
-        .iter()
-        .zip(&wanted)
-        .filter(|(_, w)| {
-            !items
-                .iter()
-                .any(|l| l.upgrades.iter().any(|u| satisfies(u, w)))
-        })
-        .map(|(asked, _)| *asked)
-        .collect();
+    let unknown = unknown_upgrades(&items, &asked, &terms);
     if !unknown.is_empty() {
         return Some(format!(
             "no listing of '{query}' has: {}. Upgrades seen on it: {}",
@@ -512,6 +628,7 @@ mod tests {
     fn filters_by_quality_and_floor() {
         let listing = |price: f64, quality, floor_tier| Listing {
             name: "Hyperion".into(),
+            id: "HYPERION".into(),
             tier: "LEGENDARY".into(),
             price,
             end: 100_000_000,
@@ -524,18 +641,93 @@ mod tests {
             listing(2.0, Some(50), Some(7)),
             listing(3.0, None, None),
         ];
-        let mut query = args("hyperion");
+        let mut query = args("HYPERION");
         query.quality = Some(45);
         assert_eq!(cheapest(&listings, &query, 0).unwrap().unwrap().price, 2.0);
         query.quality = None;
         query.floor = Some("m7".into());
-        let out = render(&listings, &query, "hyperion", 0).unwrap();
+        let out = render(&listings, &query, "HYPERION", 0).unwrap();
         assert!(out.starts_with("1 BIN match(es)"), "{out}");
         assert!(out.contains("| q 40/50 M7 |"), "{out}");
         query.floor = Some("F6".into());
         assert!(cheapest(&listings, &query, 0).unwrap().is_none());
         query.floor = Some("nowhere".into());
         assert!(cheapest(&listings, &query, 0).is_err());
+    }
+
+    #[test]
+    fn quality_is_at_most_50() {
+        let mut query = args("hyperion");
+        query.quality = Some(51);
+        assert!(check_filters(&query).is_err());
+        query.quality = Some(50);
+        assert!(check_filters(&query).is_ok());
+    }
+
+    #[test]
+    fn exact_item_wins_over_items_that_only_contain_the_name() {
+        let listing = Listing {
+            name: "Hyperion Skin".into(),
+            id: "HYPERION_SKIN".into(),
+            price: 5.0,
+            end: 100_000_000,
+            ..Default::default()
+        };
+        let items = HashMap::from([
+            ("HYPERION", "Hyperion".to_string()),
+            ("HYPERION_SKIN", "Hyperion Skin".to_string()),
+        ]);
+        let (id, rarity) = exact_item(&[listing], &items, "hyperion", None, 0).unwrap();
+        assert_eq!((id.as_str(), rarity), ("HYPERION", None));
+
+        // No BIN of the exact item: the watch must not take the skin's listing.
+        let skin = Listing {
+            name: "Hyperion Skin".into(),
+            id: "HYPERION_SKIN".into(),
+            price: 5.0,
+            end: 100_000_000,
+            ..Default::default()
+        };
+        assert!(cheapest(&[skin], &args("HYPERION"), 0).unwrap().is_none());
+    }
+
+    #[test]
+    fn exact_item_reads_a_rarity_in_front_and_lists_ambiguous_names() {
+        let items = HashMap::from([
+            ("ENDER_DRAGON", "Ender Dragon".to_string()),
+            ("NECRON_BLADE", "Necron's Blade".to_string()),
+            ("NECRON_HELMET", "Necron's Helmet".to_string()),
+        ]);
+        let (id, rarity) = exact_item(&[], &items, "epic ender dragon", None, 0).unwrap();
+        assert_eq!(
+            (id.as_str(), rarity.as_deref()),
+            ("ENDER_DRAGON", Some("epic"))
+        );
+        assert!(exact_item(&[], &items, "epic ender dragon", Some("rare"), 0).is_err());
+        let error = exact_item(&[], &items, "necron", None, 0).unwrap_err();
+        assert!(
+            format!("{error:#}")
+                .contains("Necron's Blade [NECRON_BLADE], Necron's Helmet [NECRON_HELMET]"),
+            "{error:#}"
+        );
+    }
+
+    #[test]
+    fn with_terms_must_exist_on_a_listing_of_the_item() {
+        let listing = Listing {
+            name: "Hyperion".into(),
+            id: "HYPERION".into(),
+            price: 1.0,
+            end: 100_000_000,
+            upgrades: vec!["Sharpness 5".into()],
+            ..Default::default()
+        };
+        assert!(check_with(&[], "HYPERION", Some("sharpness 7"), 0).is_ok());
+        let error = check_with(&[listing], "HYPERION", Some("sharpness 7"), 0).unwrap_err();
+        assert!(
+            format!("{error:#}").starts_with("no listing of 'HYPERION' has: sharpness 7."),
+            "{error:#}"
+        );
     }
 
     #[test]

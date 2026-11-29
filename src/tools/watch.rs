@@ -235,7 +235,20 @@ async fn auction_target(app: &Arc<App>, args: &WatchArgs, now: i64) -> Result<Ta
     else {
         bail!(slang::not_found(app, Market::Auctions, item).await?);
     };
-    search.query = located.query;
+    // The watch follows one exact item from now on: a name that is only part of another item's
+    // name must not match that item's listings.
+    let items = app.hypixel.items(false).await?;
+    let names = item::names(&items);
+    let (id, rarity) = auctions::exact_item(
+        &listings,
+        &names,
+        &located.query,
+        args.rarity.as_deref(),
+        now_ms,
+    )?;
+    auctions::check_with(&listings, &id, args.with.as_deref(), now_ms)?;
+    search.query = id;
+    search.rarity = rarity;
     Ok(Target::Auction {
         args: search,
         max_price,
