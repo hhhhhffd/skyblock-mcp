@@ -7,7 +7,7 @@ use serde_json::{Map, Value};
 
 use crate::{
     App,
-    args::{SectionArgs, limit},
+    args::{ListArgs, limit},
     format::{finish, matches, paged, strip_codes, title},
     profile::Profile,
 };
@@ -43,8 +43,7 @@ const SLOTS: [(usize, usize); 23] = [
 /// Each claimed `minion_slots` community upgrade state adds one slot.
 const SLOT_UPGRADE: &str = "minion_slots";
 
-pub async fn run(app: &App, args: &SectionArgs) -> Result<String> {
-    args.reject("minions", &["section"])?;
+pub async fn run(app: &App, args: &ListArgs) -> Result<String> {
     let profile = Profile::load(
         app,
         args.player.as_deref(),
@@ -70,7 +69,7 @@ fn render(
     members: &Map<String, Value>,
     community: &Value,
     items: &Value,
-    args: &SectionArgs,
+    args: &ListArgs,
 ) -> Result<String> {
     if !members
         .values()
@@ -207,11 +206,10 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    fn args(query: Option<&str>) -> SectionArgs {
-        SectionArgs {
+    fn args(query: Option<&str>) -> ListArgs {
+        ListArgs {
             player: None,
             profile: None,
-            section: None,
             query: query.map(str::to_string),
             limit: None,
             offset: 0,

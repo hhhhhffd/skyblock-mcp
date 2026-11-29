@@ -7,7 +7,7 @@ use serde_json::Value;
 
 use crate::{
     App,
-    args::{SectionArgs, limit},
+    args::{ListArgs, limit},
     format::{finish, matches, paged, title},
     profile::Profile,
     tools::{auctions::split_rarity, item::names},
@@ -19,8 +19,7 @@ const TIER_BOOST: &str = "PET_ITEM_TIER_BOOST";
 const DEFAULT_MAX_LEVEL: usize = 100;
 const LIST_LIMIT: usize = 20;
 
-pub async fn run(app: &App, args: &SectionArgs) -> Result<String> {
-    args.reject("pets", &["section"])?;
+pub async fn run(app: &App, args: &ListArgs) -> Result<String> {
     let profile = Profile::load(
         app,
         args.player.as_deref(),
@@ -57,7 +56,7 @@ fn render(
     member: &Value,
     constants: &Value,
     item_names: &HashMap<&str, String>,
-    args: &SectionArgs,
+    args: &ListArgs,
 ) -> Result<String> {
     let Some(pets) = member["pets_data"]["pets"].as_array() else {
         return Ok(format!(
@@ -194,11 +193,10 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    fn args() -> SectionArgs {
-        SectionArgs {
+    fn args() -> ListArgs {
+        ListArgs {
             player: None,
             profile: None,
-            section: None,
             query: None,
             limit: None,
             offset: 0,

@@ -12,7 +12,7 @@ use rmcp::{
 use crate::{
     App,
     args::{
-        AuctionArgs, ForumSearchArgs, ForumThreadArgs, GuideArgs, PlayerArgs, SearchArgs,
+        AuctionArgs, ForumSearchArgs, ForumThreadArgs, GuideArgs, ListArgs, PlayerArgs, SearchArgs,
         SectionArgs, SlangArgs, WikiPageArgs, WikiSearchArgs,
     },
     format, tools,
@@ -24,7 +24,7 @@ const INSTRUCTIONS: &str = include_str!("guide/instructions.md");
 macro_rules! section_tool {
     ($server:ident, $args:ident, $run:path) => {{
         let mut args = $args;
-        match prepare_query(&$server.app, &mut args).await {
+        match prepare_query(&$server.app, &mut args.query).await {
             Ok(note) => respond($run(&$server.app, &args).await.map(|out| match note {
                 Some(slang) => slang.explain(&out),
                 None => out,
@@ -91,7 +91,7 @@ impl SkyblockServer {
         description = "Pets with rarity and level, active pet first. query filters by pet name.",
         annotations(read_only_hint = true)
     )]
-    async fn pets(&self, Parameters(args): Parameters<SectionArgs>) -> CallToolResult {
+    async fn pets(&self, Parameters(args): Parameters<ListArgs>) -> CallToolResult {
         section_tool!(self, args, tools::pets::run)
     }
 
@@ -115,7 +115,7 @@ impl SkyblockServer {
         description = "Crafted minions, highest tier of each, unique count. query filters by name.",
         annotations(read_only_hint = true)
     )]
-    async fn minions(&self, Parameters(args): Parameters<SectionArgs>) -> CallToolResult {
+    async fn minions(&self, Parameters(args): Parameters<ListArgs>) -> CallToolResult {
         section_tool!(self, args, tools::minions::run)
     }
 
@@ -245,8 +245,13 @@ impl Reading {
 }
 
 /// Rejects a query that cannot match anything and spells out slang in it.
-async fn prepare_query(app: &App, args: &mut SectionArgs) -> anyhow::Result<Option<Reading>> {
-    let Some(query) = args.query().map(str::to_string) else {
+async fn prepare_query(app: &App, args: &mut Option<String>) -> anyhow::Result<Option<Reading>> {
+    let Some(query) = args
+        .as_deref()
+        .map(str::trim)
+        .filter(|q| !q.is_empty())
+        .map(str::to_string)
+    else {
         return Ok(None);
     };
     if format::squash(&query).is_empty() {
@@ -255,7 +260,7 @@ async fn prepare_query(app: &App, args: &mut SectionArgs) -> anyhow::Result<Opti
     format::check_length("query", &query)?;
     let glossary = tools::slang::glossary(app, &query).await?;
     Ok(glossary.filter(&query).map(|filter| {
-        args.query = Some(filter.clone());
+        *args = Some(filter.clone());
         Reading {
             asked: query,
             filter,
