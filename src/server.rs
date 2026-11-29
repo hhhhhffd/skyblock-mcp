@@ -128,7 +128,7 @@ impl SkyblockServer {
     }
 
     #[tool(
-        description = "Catacombs and class levels. section: floors or master for per-floor stats (query filters floors; no limit or offset).",
+        description = "Catacombs and class levels. section: floors or master for per-floor stats (query filters floors; limit and offset page them).",
         annotations(read_only_hint = true)
     )]
     async fn dungeons(&self, Parameters(args): Parameters<SectionArgs>) -> CallToolResult {
