@@ -40,6 +40,7 @@ pub async fn run(app: &App, query: &str) -> Result<String> {
     if lines.is_empty() {
         lines.push(format!("'{query}' is not a known term"));
         lines.extend(suggestions(&glossary, query));
+        lines.extend(script_hint(query).map(str::to_string));
         lines.push("try forum_search or wiki_search with it".into());
     }
     Ok(lines.join("\n"))
@@ -183,6 +184,7 @@ pub async fn search(
         Err(error) => tracing::warn!(error = format!("{error:#}"), "slang lookup failed"),
     }
     let mut lines = vec![format!("nothing found for '{}'", query.trim())];
+    lines.extend(script_hint(query).map(str::to_string));
     // Known slang needs no guesses, only the news that this search has nothing under that name.
     let expanded = glossary.expand(query);
     match &expanded {
@@ -197,6 +199,14 @@ pub async fn search(
         Err(error) => tracing::warn!(error = format!("{error:#}"), "search hints failed"),
     }
     bail!(lines.join("\n"))
+}
+
+/// Item names and slang are in Latin letters, so a query in another script can only match nothing.
+pub fn script_hint(query: &str) -> Option<&'static str> {
+    query
+        .chars()
+        .any(|c| ('\u{0400}'..='\u{04ff}').contains(&c))
+        .then_some("write the query in Latin letters: item names and slang are in English, Cyrillic is not understood")
 }
 
 /// The note telling the model how its words were understood.
@@ -229,5 +239,12 @@ mod tests {
         );
         assert_eq!(pet_named(&pets, "t-rex").as_deref(), Some("T-Rex"));
         assert_eq!(pet_named(&pets, "ender"), None);
+    }
+
+    #[test]
+    fn asks_for_latin_letters_only_when_needed() {
+        assert!(script_hint("сахар").is_some());
+        assert!(script_hint("sugar, сахар").is_some());
+        assert!(script_hint("enchanted sugar").is_none());
     }
 }
