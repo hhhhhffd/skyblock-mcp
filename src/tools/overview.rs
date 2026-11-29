@@ -52,7 +52,8 @@ pub async fn run(app: &App, args: &PlayerArgs) -> Result<String> {
 
     let selected_power = match power["selected_power"].as_str() {
         Some(selected) => title(selected),
-        None if power.is_object() => "none".to_string(),
+        // A bag that has had accessories shows its power; without that, nothing is known.
+        None if power["highest_magical_power"].is_number() => "none".to_string(),
         None => "no data".to_string(),
     };
 
