@@ -16,7 +16,7 @@ use crate::{
         item,
         slang::{self, Market},
     },
-    watch::{Target, Watch, check},
+    watch::{Target, Tick, Watch, check},
 };
 
 const DEFAULT_HOURS: u64 = 168;
@@ -136,7 +136,7 @@ async fn create(app: &Arc<App>, args: &WatchArgs, now: i64) -> Result<String> {
     // kept only for my_auctions: the lots sold before creation must not fire. Other kinds fire at
     // the first check when the condition already holds.
     let mut probe = watch.clone();
-    let checked = check(app, &mut probe, now).await?;
+    let checked = check(app, &Tick::default(), &mut probe, now).await?;
     let is_sales = matches!(watch.target, Target::Sales { .. });
     let watch = if is_sales { probe } else { watch };
     let describe = watch.target.describe();

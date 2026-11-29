@@ -2,15 +2,16 @@
 //! is kept in DATA_DIR and delivered over SSE. Network failures leave a watch as it was.
 
 use std::{
-    collections::{BTreeMap, HashSet, VecDeque},
+    collections::{BTreeMap, HashMap, HashSet, VecDeque},
     fs::{self, File},
+    future::Future,
     io::Write,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard},
     time::Duration,
 };
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use axum::{
     http::{HeaderMap, StatusCode},
     response::{
@@ -45,9 +46,10 @@ const MAX_SEEN: usize = 200;
 const POLL: Duration = Duration::from_secs(50);
 /// How long a lot that left the auction list is looked up in the ended feed.
 const PENDING_FOR: i64 = 300;
-/// A calendar occurrence still counts as due this many seconds after its start, so that a check
-/// running late does not miss it.
-const LATE: i64 = 120;
+/// A calendar occurrence still counts as due this many seconds after its start. One pass over many
+/// watches can take minutes, and an event must not be skipped by a slow pass; event watches are
+/// checked first, so a pass rarely delays them.
+const LATE: i64 = 600;
 const KEEP_ALIVE: Duration = Duration::from_secs(25);
 /// Watches, their ids and the events, in one file so that a change is saved as a whole.
 const STATE_FILE: &str = "watch_state.json";
@@ -376,6 +378,55 @@ fn write_json(path: &Path, value: &impl Serialize) -> Result<()> {
     fs::rename(&tmp, path).with_context(|| format!("cannot replace {}", path.display()))
 }
 
+/// A request result shared by the checks of one tick: the error is kept as text.
+type Shared<T> = std::result::Result<Arc<T>, String>;
+
+/// What the checks of one tick share. Each source is requested at most once per tick, and a failure
+/// is shared too, so that a down endpoint is not called again for every watch.
+#[derive(Default)]
+pub struct Tick {
+    values: Mutex<HashMap<String, Shared<Value>>>,
+    listings: Mutex<Option<Shared<auctions::Bin>>>,
+}
+
+impl Tick {
+    /// The value under `key`. `fetch` runs only if no check of this tick has asked for it yet.
+    async fn value(
+        &self,
+        key: String,
+        fetch: impl Future<Output = Result<Arc<Value>>>,
+    ) -> Result<Arc<Value>> {
+        let known = self
+            .values
+            .lock()
+            .expect("tick lock poisoned")
+            .get(&key)
+            .cloned();
+        if let Some(known) = known {
+            return known.map_err(|error| anyhow!(error));
+        }
+        let result = fetch.await.map_err(|error| format!("{error:#}"));
+        self.values
+            .lock()
+            .expect("tick lock poisoned")
+            .insert(key, result.clone());
+        result.map_err(|error| anyhow!(error))
+    }
+
+    /// The auction index, downloaded at most once per tick.
+    async fn listings(&self, app: &Arc<App>) -> Result<Arc<auctions::Bin>> {
+        let known = self.listings.lock().expect("tick lock poisoned").clone();
+        if let Some(known) = known {
+            return known.map_err(|error| anyhow!(error));
+        }
+        let result = auctions::listings(app, false)
+            .await
+            .map_err(|error| format!("{error:#}"));
+        *self.listings.lock().expect("tick lock poisoned") = Some(result.clone());
+        result.map_err(|error| anyhow!(error))
+    }
+}
+
 /// What a check found: the events it fired, and a line on the current state.
 pub struct Checked {
     pub fired: Vec<String>,
@@ -397,6 +448,7 @@ pub async fn run(app: Arc<App>) {
 }
 
 async fn check_all(app: &Arc<App>) {
+    let tick = Tick::default();
     let now = match now_secs() {
         Ok(now) => now,
         Err(error) => {
@@ -407,11 +459,21 @@ async fn check_all(app: &Arc<App>) {
     if let Err(error) = app.watches.prune(now) {
         tracing::error!(error = format!("{error:#}"), "cannot drop expired watches");
     }
-    for watch in app.watches.active(now) {
+    let mut watches = app.watches.active(now);
+    // Event watches make no request, so they go first and no slow request delays them.
+    watches.sort_by_key(|watch| !matches!(watch.target, Target::Event { .. }));
+    for watch in watches {
+        let now = match now_secs() {
+            Ok(now) => now,
+            Err(error) => {
+                tracing::error!(error = format!("{error:#}"), "watches not checked");
+                return;
+            }
+        };
         // The check works on a copy: the stored watch changes only when the check succeeds.
         let id = watch.id;
         let mut next = watch.clone();
-        match check(app, &mut next, now).await {
+        match check(app, &tick, &mut next, now).await {
             Ok(checked) => {
                 if let Err(error) = app.watches.finish(next, &checked.fired, now) {
                     tracing::error!(watch = id, error = format!("{error:#}"), "watch not saved");
@@ -428,9 +490,10 @@ async fn check_all(app: &Arc<App>) {
     }
 }
 
-/// Checks `watch` against live data at `now`, updating its state. On error the caller keeps the
-/// state it had: a failed request is neither a true nor a false condition.
-pub async fn check(app: &Arc<App>, watch: &mut Watch, now: i64) -> Result<Checked> {
+/// Checks `watch` against live data at `now`, updating its state. Requests shared with other checks
+/// of the same tick go through `tick`. On error the caller keeps the state it had: a failed request
+/// is neither a true nor a false condition.
+pub async fn check(app: &Arc<App>, tick: &Tick, watch: &mut Watch, now: i64) -> Result<Checked> {
     let target = watch.target.clone();
     match &target {
         Target::Bazaar {
@@ -439,25 +502,26 @@ pub async fn check(app: &Arc<App>, watch: &mut Watch, now: i64) -> Result<Checke
             side,
             price,
             amount,
-        } => check_bazaar(app, watch, product, name, *side, *price, *amount).await,
+        } => check_bazaar(app, tick, watch, product, name, *side, *price, *amount).await,
         Target::Auction { args, max_price } => {
-            check_auction(app, watch, args, *max_price, now).await
+            check_auction(app, tick, watch, args, *max_price, now).await
         }
         Target::Forge {
             player,
             profile,
             all,
-        } => check_forge(app, watch, player, profile, *all, now).await,
+        } => check_forge(app, tick, watch, player, profile, *all, now).await,
         Target::Event {
             name,
             minutes_before,
         } => Ok(check_event(watch, name, *minutes_before, now)),
-        Target::Sales { player, .. } => check_sales(app, watch, player, now).await,
+        Target::Sales { player, .. } => check_sales(app, tick, watch, player, now).await,
     }
 }
 
 async fn check_bazaar(
     app: &App,
+    tick: &Tick,
     watch: &mut Watch,
     product: &str,
     name: &str,
@@ -465,7 +529,9 @@ async fn check_bazaar(
     price: f64,
     amount: u64,
 ) -> Result<Checked> {
-    let data = app.hypixel.bazaar(false).await?;
+    let data = tick
+        .value("bazaar".into(), app.hypixel.bazaar(false))
+        .await?;
     let product_data = data["products"]
         .get(product)
         .with_context(|| format!("{name} is not in the bazaar response"))?;
@@ -488,12 +554,13 @@ async fn check_bazaar(
 
 async fn check_auction(
     app: &Arc<App>,
+    tick: &Tick,
     watch: &mut Watch,
     args: &AuctionArgs,
     max_price: f64,
     now: i64,
 ) -> Result<Checked> {
-    let bin = auctions::listings(app, false).await?;
+    let bin = tick.listings(app).await?;
     let lowest = auctions::cheapest(&bin.listings, args, now as u64 * 1000)?;
     let summary = match lowest {
         Some(listing) => format!(
@@ -524,8 +591,13 @@ fn met_after_check(was_met: bool, found: bool, complete: bool) -> bool {
 }
 
 /// The member object of a profile, read again on every check so that Quick Forge changes count.
-async fn forge_member(app: &App, player: &str, profile: &str) -> Result<Value> {
-    let response = app.hypixel.profiles(player, false).await?;
+async fn forge_member(app: &App, tick: &Tick, player: &str, profile: &str) -> Result<Value> {
+    let response = tick
+        .value(
+            format!("profiles:{player}"),
+            app.hypixel.profiles(player, false),
+        )
+        .await?;
     response["profiles"]
         .as_array()
         .into_iter()
@@ -537,13 +609,14 @@ async fn forge_member(app: &App, player: &str, profile: &str) -> Result<Value> {
 
 async fn check_forge(
     app: &Arc<App>,
+    tick: &Tick,
     watch: &mut Watch,
     player: &str,
     profile: &str,
     all: bool,
     now: i64,
 ) -> Result<Checked> {
-    let member = forge_member(app, player, profile).await?;
+    let member = forge_member(app, tick, player, profile).await?;
     let processes = forge::processes(app, &member).await?;
     forge_update(watch, all, &processes, now)
 }
@@ -633,8 +706,18 @@ fn check_event(watch: &mut Watch, name: &str, minutes_before: i64, now: i64) -> 
     Checked { fired, summary }
 }
 
-async fn check_sales(app: &App, watch: &mut Watch, player: &str, now: i64) -> Result<Checked> {
-    let response = app.hypixel.player_auctions(player).await?;
+async fn check_sales(
+    app: &App,
+    tick: &Tick,
+    watch: &mut Watch,
+    player: &str,
+    now: i64,
+) -> Result<Checked> {
+    let response = tick
+        .value(format!("player:{player}"), async {
+            app.hypixel.player_auctions(player).await.map(Arc::new)
+        })
+        .await?;
     let auctions = response["auctions"]
         .as_array()
         .context("auction response has no auctions")?;
@@ -645,7 +728,11 @@ async fn check_sales(app: &App, watch: &mut Watch, player: &str, now: i64) -> Re
             .keys()
             .any(|uuid| !auctions.iter().any(|a| a["uuid"].as_str() == Some(uuid)));
     let ended = if left {
-        let response = app.hypixel.ended_auctions().await?;
+        let response = tick
+            .value("ended".into(), async {
+                app.hypixel.ended_auctions().await.map(Arc::new)
+            })
+            .await?;
         response["auctions"]
             .as_array()
             .cloned()
@@ -1181,6 +1268,26 @@ mod tests {
             .expect("corrupt file must fail");
         assert!(format!("{error:#}").contains(STATE_FILE));
         let _ = fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn a_failed_request_is_not_repeated_within_a_tick() {
+        let tick = Tick::default();
+        let calls = std::cell::Cell::new(0);
+        let first = tick
+            .value("bazaar".into(), async {
+                calls.set(calls.get() + 1);
+                bail!("bazaar is down")
+            })
+            .await;
+        let second = tick
+            .value("bazaar".into(), async {
+                calls.set(calls.get() + 1);
+                Ok(Arc::new(json!({})))
+            })
+            .await;
+        assert!(first.is_err() && second.is_err());
+        assert_eq!(calls.get(), 1);
     }
 
     #[test]
