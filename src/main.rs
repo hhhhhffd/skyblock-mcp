@@ -2,6 +2,7 @@ mod args;
 mod cache;
 mod config;
 mod format;
+mod html;
 mod hypixel;
 mod inventory;
 mod neu;
@@ -24,6 +25,7 @@ pub struct App {
     pub hypixel: hypixel::Hypixel,
     pub neu: neu::Neu,
     pub auctions: tools::auctions::Index,
+    pub forum: tools::forum::Forum,
 }
 
 #[tokio::main]
@@ -45,6 +47,7 @@ async fn main() -> Result<()> {
         hypixel: hypixel::Hypixel::new(http.clone(), config.api_key.clone()),
         neu: neu::Neu::new(http.clone(), config.data_dir.clone()),
         auctions: tools::auctions::Index::new(),
+        forum: tools::forum::Forum::new(),
         http,
         config,
     });

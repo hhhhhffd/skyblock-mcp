@@ -6,7 +6,7 @@ use serde_json::{Map, Value};
 use crate::{
     App,
     args::{SectionArgs, limit},
-    format::{finish, num, title},
+    format::{finish, matches, num, paged, title},
     profile::Profile,
 };
 
@@ -51,16 +51,9 @@ fn render(
     let collections = tables["collections"]
         .as_object()
         .context("collection tables have no collections")?;
-    let section = args
-        .section
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    let query = args
-        .query
-        .as_deref()
-        .map(|q| q.trim().to_lowercase())
-        .filter(|q| !q.is_empty());
+    let section = args.section();
+    let section = section.as_deref();
+    let query = args.query();
     let categories = selected_categories(section)?;
 
     if !members.values().any(|m| m["collection"].is_object()) {
@@ -70,6 +63,7 @@ fn render(
     }
 
     if section.is_none() && query.is_none() {
+        args.reject("the collections summary", &["limit", "offset"])?;
         let mut lines = vec![header.to_string()];
         for category in CATEGORIES {
             let entries = entries(category, collections, members)?;
@@ -88,10 +82,7 @@ fn render(
     let mut matched = Vec::new();
     for category in categories {
         for entry in entries(category, collections, members)? {
-            if query
-                .as_ref()
-                .is_none_or(|q| entry.name.to_lowercase().contains(q))
-            {
+            if query.is_none_or(|q| matches(&entry.name, q)) {
                 matched.push(entry);
             }
         }
@@ -101,13 +92,8 @@ fn render(
         header.to_string(),
         format!("{} collection(s) match", matched.len()),
     ];
-    lines.extend(
-        matched
-            .iter()
-            .skip(args.offset)
-            .take(limit(args.limit, 50))
-            .map(line),
-    );
+    let rows: Vec<String> = matched.iter().map(line).collect();
+    paged(&mut lines, &rows, args.offset, limit(args.limit, 50));
     Ok(finish(lines))
 }
 

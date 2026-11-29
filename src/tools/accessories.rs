@@ -8,8 +8,8 @@ use serde_json::Value;
 use crate::{
     App,
     args::{SectionArgs, limit},
-    format::{finish, num, strip_codes, title},
-    inventory::{Item, decode_container},
+    format::{finish, matches as matches_text, num, paged, strip_codes, title},
+    inventory::{Item, backpack_label, decode_container},
     profile::Profile,
     tools::item::names,
 };
@@ -160,13 +160,11 @@ pub async fn run(app: &App, args: &SectionArgs) -> Result<String> {
     let bag = evaluate(&talisman_bag, &item_names, &misc["talisman_upgrades"]);
     let stored = stored_accessories(member, &catalog)?;
     let mut lines = vec![profile.header()];
-    match args
-        .section
-        .as_deref()
-        .map(|s| s.trim().to_lowercase())
-        .as_deref()
-    {
-        None => lines.extend(summary(member, &bag, talisman_bag.len(), &catalog)),
+    match args.section().as_deref() {
+        None => {
+            args.reject("the accessories summary", &["query", "limit", "offset"])?;
+            lines.extend(summary(member, &bag, talisman_bag.len(), &catalog));
+        }
         Some("owned") => {
             let mut owned: Vec<&Accessory> = bag.active.iter().collect();
             owned.sort_by(|a, b| by_rarity_then_name(&a.rarity, &a.name, &b.rarity, &b.name));
@@ -185,22 +183,34 @@ pub async fn run(app: &App, args: &SectionArgs) -> Result<String> {
                     )
                 })
                 .collect();
-            page(&mut lines, "owned", rows, &query(args), args);
+            page(&mut lines, "owned", rows, args);
         }
         Some("missing") => {
-            let owned_families: HashSet<&str> =
-                talisman_bag.iter().map(|i| base_of(&i.id)).collect();
-            let mut missing: Vec<&Listing> = catalog
+            let held = held_ids(&talisman_bag);
+            let mut missing: Vec<(&Listing, Status)> = catalog
                 .families
                 .iter()
-                .filter(|l| !owned_families.contains(base_of(&l.id)))
+                .map(|l| (l, l.status(&held)))
+                .filter(|(_, status)| !matches!(status, Status::Complete))
                 .collect();
-            missing.sort_by(|a, b| by_rarity_then_name(&a.tier, &a.name, &b.tier, &b.name));
+            missing
+                .sort_by(|(a, _), (b, _)| by_rarity_then_name(&a.tier, &a.name, &b.tier, &b.name));
             let rows = missing
                 .into_iter()
-                .map(|l| (l.name.clone(), format!("{} [{}] {}", l.name, l.id, l.tier)))
+                .map(|(l, status)| {
+                    let have = match status {
+                        Status::Upgradeable(lower) => {
+                            format!(" (have lower tier: {})", display(lower, &item_names))
+                        }
+                        _ => String::new(),
+                    };
+                    (
+                        l.name.clone(),
+                        format!("{} [{}] {}{have}", l.name, l.id, l.tier),
+                    )
+                })
                 .collect();
-            page(&mut lines, "missing", rows, &query(args), args);
+            page(&mut lines, "missing or upgradeable", rows, args);
         }
         Some("duplicates") => {
             let rows = bag
@@ -214,7 +224,7 @@ pub async fn run(app: &App, args: &SectionArgs) -> Result<String> {
                     )
                 })
                 .collect();
-            page(&mut lines, "duplicates", rows, &query(args), args);
+            page(&mut lines, "duplicates", rows, args);
         }
         Some(other) => {
             bail!("unknown accessories section '{other}', use one of: owned, missing, duplicates")
@@ -223,35 +233,19 @@ pub async fn run(app: &App, args: &SectionArgs) -> Result<String> {
     Ok(finish(lines))
 }
 
-fn query(args: &SectionArgs) -> String {
-    args.query
-        .as_deref()
-        .unwrap_or_default()
-        .trim()
-        .to_lowercase()
-}
-
 /// Header line with the count, then the rows matching `query`, paged.
-fn page(
-    lines: &mut Vec<String>,
-    section: &str,
-    rows: Vec<(String, String)>,
-    query: &str,
-    args: &SectionArgs,
-) {
+fn page(lines: &mut Vec<String>, section: &str, rows: Vec<(String, String)>, args: &SectionArgs) {
     let rows: Vec<String> = rows
         .into_iter()
-        .filter(|(name, _)| query.is_empty() || name.to_lowercase().contains(query))
-        .map(|(_, row)| row)
+        .filter(|(name, _)| args.query().is_none_or(|q| matches_text(name, q)))
+        .map(|(_, row)| format!("- {row}"))
         .collect();
     lines.push(format!("{} {section}", rows.len()));
-    for row in rows
-        .iter()
-        .skip(args.offset)
-        .take(limit(args.limit, DEFAULT_LIMIT))
-    {
-        lines.push(format!("- {row}"));
-    }
+    paged(lines, &rows, args.offset, limit(args.limit, DEFAULT_LIMIT));
+}
+
+fn held_ids(bag: &[Item]) -> HashSet<&str> {
+    bag.iter().map(|i| i.id.as_str()).collect()
 }
 
 /// One accessory as the bag shows it.
@@ -284,6 +278,34 @@ struct Listing {
     id: String,
     name: String,
     tier: String,
+    /// Ids of the weaker items that upgrade into this one.
+    lower: Vec<String>,
+}
+
+enum Status<'a> {
+    Complete,
+    /// Only a weaker item of the family is held.
+    Upgradeable(&'a str),
+    Missing,
+}
+
+impl Listing {
+    fn status<'a>(&'a self, held: &HashSet<&str>) -> Status<'a> {
+        // Alias variants (see `ALIASES`) are the same tier under another id.
+        if held.iter().any(|id| base_of(id) == base_of(&self.id)) {
+            return Status::Complete;
+        }
+        // The strongest held one: the item list order of `lower` goes from weak to strong.
+        match self
+            .lower
+            .iter()
+            .rev()
+            .find(|id| held.contains(id.as_str()))
+        {
+            Some(id) => Status::Upgradeable(id),
+            None => Status::Missing,
+        }
+    }
 }
 
 /// Accessory families and ids known to the Hypixel item list.
@@ -320,7 +342,23 @@ impl Catalog {
             if ignored.contains(id) || base_of(id) != id || lower_tier || rift_only {
                 continue;
             }
+            // `talisman_upgrades` maps each item to every stronger one, so more entries
+            // means a weaker item.
+            let mut lower: Vec<(usize, String)> = upgrades
+                .as_object()
+                .into_iter()
+                .flatten()
+                .filter_map(|(weaker, stronger)| {
+                    let stronger = stronger.as_array()?;
+                    stronger
+                        .iter()
+                        .any(|s| s == id)
+                        .then(|| (stronger.len(), weaker.clone()))
+                })
+                .collect();
+            lower.sort_by(|a, b| b.cmp(a));
             families.push(Listing {
+                lower: lower.into_iter().map(|(_, id)| id).collect(),
                 id: id.to_string(),
                 name: strip_codes(item["name"].as_str().unwrap_or(id)),
                 tier: item["tier"].as_str().unwrap_or("?").to_string(),
@@ -433,7 +471,7 @@ fn stored_accessories(member: &Value, catalog: &Catalog) -> Result<Vec<(Accessor
     ];
     if let Some(backpacks) = inventory["backpack_contents"].as_object() {
         for (key, value) in backpacks {
-            sources.push((format!("backpack {key}"), decode_container(value)?));
+            sources.push((backpack_label(key), decode_container(value)?));
         }
     }
     Ok(sources
@@ -450,19 +488,26 @@ fn stored_accessories(member: &Value, catalog: &Catalog) -> Result<Vec<(Accessor
 
 fn summary(member: &Value, bag: &Bag, talisman_count: usize, catalog: &Catalog) -> Vec<String> {
     let storage = &member["accessory_bag_storage"];
-    let held: HashSet<&str> = bag.active.iter().map(|a| base_of(&a.id)).collect();
-    let owned = catalog
-        .families
-        .iter()
-        .filter(|l| held.contains(base_of(&l.id)))
-        .count();
-    let mut lines = vec![format!(
-        "Families owned: {owned}/{} (missing {}); {} active accessories, {talisman_count} in talisman bag ({} inactive)",
-        catalog.families.len(),
-        catalog.families.len() - owned,
-        bag.active.len(),
-        bag.inactive.len(),
-    )];
+    let held: HashSet<&str> = bag.active.iter().map(|a| a.id.as_str()).collect();
+    let (mut complete, mut upgradeable, mut missing) = (0, 0, 0);
+    for family in &catalog.families {
+        match family.status(&held) {
+            Status::Complete => complete += 1,
+            Status::Upgradeable(_) => upgradeable += 1,
+            Status::Missing => missing += 1,
+        }
+    }
+    let mut lines = vec![
+        format!(
+            "{} active accessories, {talisman_count} in talisman bag ({} inactive)",
+            bag.active.len(),
+            bag.inactive.len(),
+        ),
+        format!(
+            "Families (of {}): {complete} at top tier, {upgradeable} upgradeable (lower tier held), {missing} not owned",
+            catalog.families.len(),
+        ),
+    ];
 
     let abicase = bag.active.iter().any(|a| a.id == "ABICASE");
     let accessory_power: u64 = bag.active.iter().filter_map(power).sum();
@@ -594,5 +639,32 @@ mod tests {
         );
         let hegemony = result.active.iter().find(|a| a.id == "HEGEMONY_ARTIFACT");
         assert_eq!(hegemony.and_then(power), Some(32));
+    }
+
+    #[test]
+    fn tells_upgradeable_families_from_missing_ones() {
+        let items = json!({"items": [
+            {"id": "ZOMBIE_TALISMAN", "category": "ACCESSORY"},
+            {"id": "ZOMBIE_RING", "category": "ACCESSORY"},
+            {"id": "ZOMBIE_ARTIFACT", "category": "ACCESSORY"}
+        ]});
+        let misc = json!({"talisman_upgrades": {
+            "ZOMBIE_TALISMAN": ["ZOMBIE_RING", "ZOMBIE_ARTIFACT"],
+            "ZOMBIE_RING": ["ZOMBIE_ARTIFACT"]
+        }});
+        let catalog = Catalog::new(&items, &misc);
+        let [family] = &catalog.families[..] else {
+            panic!("expected one family");
+        };
+        let held = |ids: &[&'static str]| ids.iter().copied().collect::<HashSet<_>>();
+        assert!(matches!(family.status(&held(&[])), Status::Missing));
+        assert!(matches!(
+            family.status(&held(&["ZOMBIE_TALISMAN", "ZOMBIE_RING"])),
+            Status::Upgradeable("ZOMBIE_RING")
+        ));
+        assert!(matches!(
+            family.status(&held(&["ZOMBIE_ARTIFACT"])),
+            Status::Complete
+        ));
     }
 }

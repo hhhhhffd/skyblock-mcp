@@ -1,6 +1,6 @@
 //! Stored items grouped by name across containers, and sack counts.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use anyhow::{Result, bail};
 use serde_json::Value;
@@ -8,9 +8,10 @@ use serde_json::Value;
 use crate::{
     App,
     args::{SectionArgs, limit},
-    format::{finish, num, title},
-    inventory::{Item, decode_container},
+    format::{finish, matches, num, paged, title},
+    inventory::{Item, backpack_label, decode_container},
     profile::Profile,
+    tools::item::names,
 };
 
 const GROUPS: [&str; 12] = [
@@ -38,15 +39,11 @@ pub async fn run(app: &App, args: &SectionArgs) -> Result<String> {
         args.force,
     )
     .await?;
-    let storage = Storage::read(profile.member())?;
-    let query = args
-        .query
-        .as_deref()
-        .unwrap_or_default()
-        .trim()
-        .to_lowercase();
+    let items = app.hypixel.items(args.force).await?;
+    let storage = Storage::read(profile.member(), &names(&items))?;
+    let query = args.query();
     let mut lines = vec![profile.header()];
-    match args.section.as_deref().map(|s| s.trim().to_lowercase()) {
+    match args.section() {
         Some(section) => {
             let Some(group) = GROUPS.iter().copied().find(|g| *g == section) else {
                 bail!(
@@ -65,13 +62,16 @@ pub async fn run(app: &App, args: &SectionArgs) -> Result<String> {
                 ));
             } else {
                 let entries = entries_of(containers.into_iter());
-                list(&mut lines, entries, &format!("in {group}"), &query, args);
+                list(&mut lines, entries, &format!("in {group}"), query, args);
             }
         }
-        None if query.is_empty() => lines.extend(summary(&storage)),
+        None if query.is_none() => {
+            args.reject("the inventory summary", &["limit", "offset"])?;
+            lines.extend(summary(&storage));
+        }
         None => {
             let entries = entries_of(storage.containers.iter());
-            list(&mut lines, entries, "in all storage", &query, args);
+            list(&mut lines, entries, "in all storage", query, args);
         }
     }
     Ok(finish(lines))
@@ -98,7 +98,7 @@ struct Storage {
 }
 
 impl Storage {
-    fn read(member: &Value) -> Result<Self> {
+    fn read(member: &Value, names: &HashMap<&str, String>) -> Result<Self> {
         let inventory = &member["inventory"];
         let bags = &inventory["bag_contents"];
         let mut containers = Vec::new();
@@ -126,7 +126,7 @@ impl Storage {
                 let mut keys: Vec<&String> = backpacks.keys().collect();
                 keys.sort_by_key(|k| k.parse::<u32>().unwrap_or(u32::MAX));
                 for key in keys {
-                    let label = format!("backpack {key}");
+                    let label = backpack_label(key);
                     containers.push(Container {
                         group: "backpacks",
                         entries: decode_entries(&label, &backpacks[key])?,
@@ -178,7 +178,7 @@ impl Storage {
         containers.push(Container {
             group: "sacks",
             label: "sacks".into(),
-            entries: sack_entries(&inventory["sacks_counts"]),
+            entries: sack_entries(&inventory["sacks_counts"], names),
         });
         if containers.iter().all(|c| c.entries.is_none()) {
             bail!("inventory API is disabled for this profile, stored items are unavailable");
@@ -216,7 +216,7 @@ fn nested_entries(location: &str, value: &Value) -> Result<Option<Vec<Entry>>> {
 }
 
 /// Sack counts keyed by item id; sacks holding none are skipped.
-fn sack_entries(counts: &Value) -> Option<Vec<Entry>> {
+fn sack_entries(counts: &Value, names: &HashMap<&str, String>) -> Option<Vec<Entry>> {
     let counts = counts.as_object()?;
     Some(
         counts
@@ -225,7 +225,7 @@ fn sack_entries(counts: &Value) -> Option<Vec<Entry>> {
                 let count = count.as_u64().filter(|&c| c > 0)?;
                 Some(Entry {
                     location: "sacks".into(),
-                    name: title(id),
+                    name: names.get(id.as_str()).cloned().unwrap_or_else(|| title(id)),
                     id: id.clone(),
                     count,
                 })
@@ -313,30 +313,20 @@ fn list(
     lines: &mut Vec<String>,
     entries: Vec<Entry>,
     scope: &str,
-    query: &str,
+    query: Option<&str>,
     args: &SectionArgs,
 ) {
     let stacks: Vec<Stack> = aggregate(entries)
         .into_iter()
-        .filter(|s| {
-            query.is_empty()
-                || s.name.to_lowercase().contains(query)
-                || s.id.to_lowercase().contains(query)
-        })
+        .filter(|s| query.is_none_or(|q| matches(&s.name, q) || matches(&s.id, q)))
         .collect();
-    let filter = if query.is_empty() {
-        String::new()
-    } else {
-        format!(" matching '{query}'")
-    };
+    let filter = query.map_or_else(String::new, |q| format!(" matching '{q}'"));
     lines.push(format!("{} item type(s) {scope}{filter}", stacks.len()));
-    for stack in stacks
+    let rows: Vec<String> = stacks
         .iter()
-        .skip(args.offset)
-        .take(limit(args.limit, DEFAULT_LIMIT))
-    {
-        lines.push(format!("- {}", stack_line(stack)));
-    }
+        .map(|stack| format!("- {}", stack_line(stack)))
+        .collect();
+    paged(lines, &rows, args.offset, limit(args.limit, DEFAULT_LIMIT));
 }
 
 fn stack_line(stack: &Stack) -> String {
@@ -344,7 +334,7 @@ fn stack_line(stack: &Stack) -> String {
         .locations
         .iter()
         .take(LOCATIONS_SHOWN)
-        .map(|(label, count)| format!("{label} {}", num(*count as f64)))
+        .map(|(label, count)| format!("{label} ({})", num(*count as f64)))
         .collect();
     let hidden = stack.locations.len().saturating_sub(LOCATIONS_SHOWN);
     if hidden > 0 {
@@ -387,16 +377,17 @@ mod tests {
         assert_eq!(stacks.len(), 3);
         assert_eq!(
             stack_line(&stacks[0]),
-            "Grand Exp Bottle [GRAND_EXP_BOTTLE] x129: backpack 10 128, ender chest 1"
+            "Grand Exp Bottle [GRAND_EXP_BOTTLE] x129: backpack 10 (128), ender chest (1)"
         );
         assert_eq!(stacks[1].name, "Other");
     }
 
     #[test]
     fn skips_empty_sacks() {
-        let entries = sack_entries(&json!({"ENCHANTED_MELON": 5, "BONE": 0})).unwrap();
+        let names = HashMap::from([("ENCHANTED_MELON", "Enchanted Melon Slice".to_string())]);
+        let entries = sack_entries(&json!({"ENCHANTED_MELON": 5, "BONE": 0}), &names).unwrap();
         assert_eq!(entries.len(), 1);
-        assert_eq!(entries[0].name, "Enchanted Melon");
+        assert_eq!(entries[0].name, "Enchanted Melon Slice");
         assert_eq!(entries[0].count, 5);
     }
 }

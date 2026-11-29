@@ -28,14 +28,21 @@ pub async fn run(app: &App, args: &PlayerArgs) -> Result<String> {
 }
 
 fn render(bosses: &Value, leveling: &Value) -> Result<Vec<String>> {
-    let Some(bosses) = bosses.as_object() else {
+    let has_data = |boss: &Value| {
+        boss.as_object()
+            .is_some_and(|b| b.keys().any(|k| k == "xp" || k.starts_with("boss_kills")))
+    };
+    let Some(bosses) = bosses
+        .as_object()
+        .filter(|bosses| bosses.values().any(has_data))
+    else {
         return Ok(vec!["Slayers: no data".to_string()]);
     };
     let total_xp = bosses
         .values()
         .fold(0.0, |total, boss| total + amount(&boss["xp"]));
     let mut lines = vec![format!("Total slayer XP {}", num(total_xp))];
-    for (id, boss) in bosses {
+    for (id, boss) in bosses.iter().filter(|(_, boss)| has_data(boss)) {
         lines.push(boss_line(id, boss, leveling)?);
     }
     Ok(lines)

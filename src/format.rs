@@ -22,10 +22,55 @@ pub fn finish(lines: Vec<String>) -> String {
         kept += 1;
     }
     out.push_str(&format!(
-        "…+{} more lines (narrow with section/query, or page with offset)",
+        "…{} more lines cut by the size limit",
         lines.len() - kept
     ));
     out
+}
+
+/// Appends up to `count` of `rows` starting at `offset`, as many as fit the size limit, and says
+/// where to continue whenever rows remain.
+pub fn paged(lines: &mut Vec<String>, rows: &[String], offset: usize, count: usize) {
+    if offset >= rows.len() {
+        if offset > 0 {
+            lines.push(format!(
+                "offset {offset} is past the end ({} entries)",
+                rows.len()
+            ));
+        }
+        return;
+    }
+    let mut size: usize = lines.iter().map(|l| l.len() + 1).sum();
+    let mut end = offset;
+    for row in rows.iter().skip(offset).take(count) {
+        size += row.len() + 1;
+        // Always show one row, so that paging makes progress.
+        if end > offset && size > MAX_OUTPUT_BYTES - MARKER_RESERVE {
+            break;
+        }
+        lines.push(row.clone());
+        end += 1;
+    }
+    if end < rows.len() {
+        lines.push(format!(
+            "…showing {}-{end} of {}, next offset={end}",
+            offset + 1,
+            rows.len()
+        ));
+    }
+}
+
+/// Lowercase letters and digits only, so "cave spider", "CAVE_SPIDER" and "Cavespider" compare equal.
+pub fn squash(text: &str) -> String {
+    text.chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+/// Whether `text` contains `query`, ignoring case, spaces and punctuation.
+pub fn matches(text: &str, query: &str) -> bool {
+    squash(text).contains(&squash(query))
 }
 
 /// `1234567.0` -> `1.23M`.
@@ -53,8 +98,9 @@ fn trim(value: f64, decimals: usize) -> String {
     }
 }
 
-/// Removes Minecraft `§x` color codes and Hypixel's icon glyphs (private use area).
+/// Removes Minecraft `§x` and `%%color%%` codes and Hypixel's icon glyphs (private use area).
 pub fn strip_codes(text: &str) -> String {
+    let text = strip_percent_codes(text);
     let mut chars = text.chars();
     let mut out = String::with_capacity(text.len());
     while let Some(c) = chars.next() {
@@ -65,6 +111,16 @@ pub fn strip_codes(text: &str) -> String {
         }
     }
     out.trim().to_string()
+}
+
+/// Drops `%%name%%` markers, which some item names in the resources carry.
+fn strip_percent_codes(text: &str) -> String {
+    let parts: Vec<&str> = text.split("%%").collect();
+    // An even number of parts means an unpaired marker: leave the text alone.
+    if parts.len().is_multiple_of(2) {
+        return text.to_string();
+    }
+    parts.into_iter().step_by(2).collect()
 }
 
 /// `ENCHANTED_DIAMOND` -> `Enchanted Diamond`.
@@ -121,10 +177,34 @@ mod tests {
     }
 
     #[test]
+    fn pages_rows_and_says_where_to_continue() {
+        let rows: Vec<String> = (0..5).map(|i| i.to_string()).collect();
+        let page = |offset, count| {
+            let mut lines = Vec::new();
+            paged(&mut lines, &rows, offset, count);
+            lines
+        };
+        assert_eq!(page(0, 2), ["0", "1", "…showing 1-2 of 5, next offset=2"]);
+        assert_eq!(page(3, 9), ["3", "4"]);
+        assert_eq!(page(9, 2), ["offset 9 is past the end (5 entries)"]);
+    }
+
+    #[test]
+    fn matches_ignoring_separators() {
+        assert!(matches("Cavespider", "cave spider"));
+        assert!(matches("MAGMA_FISH_SILVER", "magma_fish"));
+        assert!(!matches("Zombie", "spider"));
+        assert_eq!(
+            strip_codes("%%aqua%%Warding Diamathame"),
+            "Warding Diamathame"
+        );
+    }
+
+    #[test]
     fn truncates_long_output() {
         let out = finish(vec!["x".repeat(100); 100]);
         assert!(out.len() <= MAX_OUTPUT_BYTES);
-        assert!(out.contains("more lines"));
+        assert!(out.contains("more lines cut"));
     }
 
     #[test]

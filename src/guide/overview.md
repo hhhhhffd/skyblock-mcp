@@ -11,6 +11,8 @@ Profile (take `player`, `profile`, `force`):
 - dungeons [section: floors|master]
 - misc [section: essence|kills|crimson|rift|bestiary]
 - networth [section: category name]
-Market: bazaar, auctions, item (all need `query`).
-Wiki: wiki_search(query), wiki_page(title)
-Other topics: guide topic=profile | market | wiki | context
+Market: bazaar, auctions [with, min_stars], item (all need `query`).
+List views accept `query`, `limit` (max 50) and `offset`; summaries reject them.
+Wiki (facts): wiki_search(query), wiki_page(title)
+Forum (player advice): forum_search(query), forum_thread(thread)
+Other topics: guide topic=profile | market | wiki | forum | context

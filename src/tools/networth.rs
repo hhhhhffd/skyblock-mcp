@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use crate::{
     App,
     args::{SectionArgs, limit},
-    format::{finish, num},
+    format::{finish, matches, num, paged},
     profile::Profile,
 };
 
@@ -14,6 +14,9 @@ use crate::{
 const STALE_PRICES_SECONDS: u64 = 600;
 
 pub async fn run(app: &App, args: &SectionArgs) -> Result<String> {
+    if args.section().is_none() {
+        args.reject("the networth summary", &["query", "limit", "offset"])?;
+    }
     let profile = Profile::load(
         app,
         args.player.as_deref(),
@@ -45,7 +48,9 @@ pub async fn run(app: &App, args: &SectionArgs) -> Result<String> {
         "force": args.force,
     });
     let result = calculate(app, &body).await?;
-    if profile.member()["inventory"].is_null() {
+    // Profiles with the inventory API off may still expose sacks, so check the main inventory.
+    let inventory_hidden = profile.member()["inventory"]["inv_contents"].is_null();
+    if inventory_hidden {
         notes.push(
             "note: inventory API is disabled, stored items are not counted: the total is far too low"
                 .into(),
@@ -62,15 +67,54 @@ pub async fn run(app: &App, args: &SectionArgs) -> Result<String> {
     }
 
     let header = profile.header();
-    match args
-        .section
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
+    match args.section() {
+        None if inventory_hidden && result["networth"].as_f64() == Some(0.0) => Ok(finish(vec![
+            header,
+            "networth unavailable: the inventory API is disabled and nothing else is visible"
+                .into(),
+        ])),
         None => Ok(render_summary(&header, &result, purse, bank, &notes)),
-        Some(section) => render_section(&header, &result, section, args, &notes),
+        Some(section) => {
+            if let Some(note) = section_note(&section, profile.member(), &result) {
+                notes.push(note);
+            }
+            render_section(&header, &result, &section, args, &notes)
+        }
     }
+}
+
+/// Explains an empty or short category, so it is not read as "owns nothing".
+fn section_note(section: &str, member: &Value, result: &Value) -> Option<String> {
+    let inventory = &member["inventory"];
+    let bags = &inventory["bag_contents"];
+    let container = match section {
+        "inventory" => &inventory["inv_contents"],
+        "enderchest" => &inventory["ender_chest_contents"],
+        "storage" => &inventory["backpack_contents"],
+        "personal_vault" => &inventory["personal_vault_contents"],
+        "armor" => &inventory["inv_armor"],
+        "equipment" => &inventory["equipment_contents"],
+        "accessories" => &bags["talisman_bag"],
+        "fishing_bag" => &bags["fishing_bag"],
+        "potion_bag" => &bags["potion_bag"],
+        "quiver" => &bags["quiver"],
+        "sacks_bag" => &bags["sacks_bag"],
+        "pets" => {
+            let owned = member["pets_data"]["pets"].as_array()?.len();
+            let priced: u64 = result["types"]["pets"]["items"]
+                .as_array()?
+                .iter()
+                .map(|item| item["count"].as_u64().unwrap_or(1).max(1))
+                .sum();
+            return (priced < owned as u64).then(|| {
+                format!("note: {priced} of {owned} pets listed, the rest have no known price")
+            });
+        }
+        _ => return None,
+    };
+    container.is_null().then(|| {
+        format!("note: {section} is not available (inventory API disabled or never opened): its value is unknown, not zero")
+    })
 }
 
 async fn calculate(app: &App, body: &Value) -> Result<Value> {
@@ -141,7 +185,10 @@ fn render_section(
     let types = result["types"]
         .as_object()
         .context("networth service returned no categories")?;
-    let Some(category) = types.get(section) else {
+    let found = types
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case(section));
+    let Some((section, category)) = found else {
         let mut names: Vec<&str> = types.keys().map(String::as_str).collect();
         names.sort_unstable();
         bail!(
@@ -150,21 +197,13 @@ fn render_section(
         );
     };
 
-    let query = args
-        .query
-        .as_deref()
-        .map(|q| q.trim().to_lowercase())
-        .filter(|q| !q.is_empty());
+    let query = args.query();
     let items: Vec<&Value> = category["items"]
         .as_array()
         .into_iter()
         .flatten()
         .filter(|item| {
-            query.as_ref().is_none_or(|q| {
-                item["name"]
-                    .as_str()
-                    .is_some_and(|name| name.to_lowercase().contains(q))
-            })
+            query.is_none_or(|q| item["name"].as_str().is_some_and(|name| matches(name, q)))
         })
         .collect();
 
@@ -176,23 +215,24 @@ fn render_section(
             items.len(),
         ),
     ];
-    for (rank, item) in items
+    let rows: Vec<String> = items
         .iter()
         .enumerate()
-        .skip(args.offset)
-        .take(limit(args.limit, 10))
-    {
-        let name = item["name"].as_str().unwrap_or("?");
-        let count = item["count"].as_u64().unwrap_or(1);
-        let price = amount(&item["price"]);
-        let copies = if count > 1 {
-            format!(" x{count}")
-        } else {
-            String::new()
-        };
-        lines.push(format!("{}. {name}{copies} {price}", rank + 1));
-    }
+        .map(|(rank, item)| {
+            let name = item["name"].as_str().unwrap_or("?").trim();
+            let count = item["count"].as_u64().unwrap_or(1);
+            let price = amount(&item["price"]);
+            let copies = if count > 1 {
+                format!(" x{count}")
+            } else {
+                String::new()
+            };
+            format!("{}. {name}{copies} {price}", rank + 1)
+        })
+        .collect();
+    // Notes come first so that the size limit cannot cut them.
     lines.extend(notes.iter().cloned());
+    paged(&mut lines, &rows, args.offset, limit(args.limit, 10));
     Ok(finish(lines))
 }
 

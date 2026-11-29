@@ -11,7 +11,10 @@ use rmcp::{
 
 use crate::{
     App,
-    args::{GuideArgs, PlayerArgs, SearchArgs, SectionArgs, WikiPageArgs, WikiSearchArgs},
+    args::{
+        AuctionArgs, ForumSearchArgs, ForumThreadArgs, GuideArgs, PlayerArgs, SearchArgs,
+        SectionArgs, WikiPageArgs, WikiSearchArgs,
+    },
     tools,
 };
 
@@ -124,7 +127,7 @@ impl SkyblockServer {
     }
 
     #[tool(
-        description = "Estimated networth by category. section: a category name to list its most valuable items.",
+        description = "Estimated networth by category. section: a category (inventory, enderchest, storage, armor, equipment, wardrobe, accessories, pets, sacks, museum, essence, personal_vault, fishing_bag, potion_bag, quiver, sacks_bag, candy_inventory, carnival_mask_inventory, farming_toolkit, hunting_toolkit) to list its items by value.",
         annotations(read_only_hint = true)
     )]
     async fn networth(&self, Parameters(args): Parameters<SectionArgs>) -> CallToolResult {
@@ -140,10 +143,10 @@ impl SkyblockServer {
     }
 
     #[tool(
-        description = "Active BIN auctions matching an item name, cheapest first (lowest BIN).",
+        description = "Active BIN auctions by item name or id, cheapest first (lowest BIN). Shows stars, enchantments and upgrades; filter with `with` and `min_stars`.",
         annotations(read_only_hint = true)
     )]
-    async fn auctions(&self, Parameters(args): Parameters<SearchArgs>) -> CallToolResult {
+    async fn auctions(&self, Parameters(args): Parameters<AuctionArgs>) -> CallToolResult {
         respond(tools::auctions::run(&self.app, &args).await)
     }
 
@@ -169,6 +172,22 @@ impl SkyblockServer {
     )]
     async fn wiki_page(&self, Parameters(args): Parameters<WikiPageArgs>) -> CallToolResult {
         respond(tools::wiki::page(&self.app, &args).await)
+    }
+
+    #[tool(
+        description = "Search the SkyBlock sections of the official Hypixel forums: player advice such as where or how to farm, mine or make money. Player-written, check dates.",
+        annotations(read_only_hint = true)
+    )]
+    async fn forum_search(&self, Parameters(args): Parameters<ForumSearchArgs>) -> CallToolResult {
+        respond(tools::forum::search(&self.app, &args).await)
+    }
+
+    #[tool(
+        description = "Read the posts of a Hypixel forum thread found with forum_search.",
+        annotations(read_only_hint = true)
+    )]
+    async fn forum_thread(&self, Parameters(args): Parameters<ForumThreadArgs>) -> CallToolResult {
+        respond(tools::forum::thread(&self.app, &args).await)
     }
 }
 

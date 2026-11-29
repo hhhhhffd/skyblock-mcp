@@ -6,7 +6,7 @@ use serde_json::Value;
 use crate::{
     App,
     args::{SearchArgs, limit},
-    format::{finish, num, title},
+    format::{finish, num, paged, squash, title},
 };
 
 pub async fn run(app: &App, args: &SearchArgs) -> Result<String> {
@@ -26,7 +26,7 @@ fn render(data: &Value, items: &Value, args: &SearchArgs) -> Result<String> {
         .as_object()
         .context("bazaar response has no products")?;
     let names = super::item::names(items);
-    let query = normalize(&args.query);
+    let query = squash(&args.query);
     if query.is_empty() {
         bail!("query must not be empty");
     }
@@ -40,14 +40,14 @@ fn render(data: &Value, items: &Value, args: &SearchArgs) -> Result<String> {
                 .map_or_else(|| title(id), |n| n.to_string()),
             data,
         })
-        .filter(|p| normalize(p.id).contains(&query) || normalize(&p.name).contains(&query))
+        .filter(|p| squash(p.id).contains(&query) || squash(&p.name).contains(&query))
         .collect();
     if found.is_empty() {
         bail!("no bazaar product matches '{}'", args.query);
     }
     // Exact matches first, then the most traded.
     found.sort_by_key(|p| {
-        let exact = normalize(p.id) == query || normalize(&p.name) == query;
+        let exact = squash(p.id) == query || squash(&p.name) == query;
         let volume = p.data["quick_status"]["sellMovingWeek"]
             .as_u64()
             .unwrap_or(0);
@@ -58,34 +58,33 @@ fn render(data: &Value, items: &Value, args: &SearchArgs) -> Result<String> {
         "{} match(es). name [id] instabuy / instasell, spread, weekly buy / sell volume",
         found.len()
     )];
-    for product in found.iter().skip(args.offset).take(limit(args.limit, 10)) {
-        let status = &product.data["quick_status"];
-        // `buy_summary` holds the sell offers an instant buy takes, and vice versa.
-        let top = |side: &str| product.data[side][0]["pricePerUnit"].as_f64();
-        let (buy, sell) = (top("buy_summary"), top("sell_summary"));
-        let price = |p: Option<f64>| p.map_or_else(|| "-".to_string(), num);
-        let spread = match (buy, sell) {
-            (Some(b), Some(s)) if s > 0.0 => {
-                format!("{} ({:.1}%)", num(b - s), (b - s) / s * 100.0)
-            }
-            _ => "-".to_string(),
-        };
-        let volume = |key: &str| num(status[key].as_f64().unwrap_or(0.0));
-        lines.push(format!(
-            "{} [{}] {} / {}, spread {spread}, week {} / {}",
-            product.name,
-            product.id,
-            price(buy),
-            price(sell),
-            volume("buyMovingWeek"),
-            volume("sellMovingWeek"),
-        ));
-    }
+    let rows: Vec<String> = found.iter().map(row).collect();
+    paged(&mut lines, &rows, args.offset, limit(args.limit, 10));
     Ok(finish(lines))
 }
 
-fn normalize(text: &str) -> String {
-    text.trim().to_lowercase().replace('_', " ")
+fn row(product: &Product) -> String {
+    let status = &product.data["quick_status"];
+    // `buy_summary` holds the sell offers an instant buy takes, and vice versa.
+    let top = |side: &str| product.data[side][0]["pricePerUnit"].as_f64();
+    let (buy, sell) = (top("buy_summary"), top("sell_summary"));
+    let price = |p: Option<f64>| p.map_or_else(|| "-".to_string(), num);
+    let spread = match (buy, sell) {
+        (Some(b), Some(s)) if s > 0.0 => {
+            format!("{} ({:.1}%)", num(b - s), (b - s) / s * 100.0)
+        }
+        _ => "-".to_string(),
+    };
+    let volume = |key: &str| num(status[key].as_f64().unwrap_or(0.0));
+    format!(
+        "{} [{}] {} / {}, spread {spread}, week {} / {}",
+        product.name,
+        product.id,
+        price(buy),
+        price(sell),
+        volume("buyMovingWeek"),
+        volume("sellMovingWeek"),
+    )
 }
 
 #[cfg(test)]

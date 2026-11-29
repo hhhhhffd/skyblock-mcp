@@ -6,12 +6,13 @@ use serde_json::{Map, Value};
 use crate::{
     App,
     args::{SectionArgs, limit},
-    format::{finish, num, title},
+    format::{finish, matches, num, paged, title},
     profile::Profile,
 };
 
 const SECTIONS: [&str; 5] = ["essence", "kills", "crimson", "rift", "bestiary"];
 const LIST_LIMIT: usize = 10;
+const TIMECHARMS: usize = 8;
 
 pub async fn run(app: &App, args: &SectionArgs) -> Result<String> {
     let profile = Profile::load(
@@ -25,33 +26,42 @@ pub async fn run(app: &App, args: &SectionArgs) -> Result<String> {
 }
 
 fn render(header: &str, member: &Value, args: &SectionArgs) -> Result<String> {
-    let section = args
-        .section
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    let query = args
-        .query
-        .as_deref()
-        .map(|q| q.trim().to_lowercase())
-        .filter(|q| !q.is_empty());
+    let section = args.section();
+    let query = args.query();
     let count = limit(args.limit, LIST_LIMIT);
 
-    let body = match section.map(str::to_lowercase).as_deref() {
-        None => summary(member),
-        Some("essence") => essence(member),
-        Some("kills") => kills(member, query.as_deref(), count, args.offset),
-        Some("crimson") => crimson(member),
-        Some("rift") => rift(member),
-        Some("bestiary") => bestiary(member, query.as_deref(), count, args.offset),
-        Some(other) => bail!("unknown section '{other}', valid: {}", SECTIONS.join(", ")),
-    };
     let mut lines = vec![header.to_string()];
-    lines.extend(body);
+    match section.as_deref() {
+        None => {
+            args.reject("the misc summary", &["query", "limit", "offset"])?;
+            lines.extend(summary(member));
+        }
+        Some("essence") => {
+            let (head, rows) = essence(member);
+            lines.push(head);
+            let rows: Vec<String> = rows
+                .into_iter()
+                .filter(|row| {
+                    query.is_none_or(|q| matches(row.split(':').next().unwrap_or(row), q))
+                })
+                .collect();
+            paged(&mut lines, &rows, args.offset, limit(args.limit, 50));
+        }
+        Some("kills") => kills(&mut lines, member, query, count, args.offset),
+        Some("crimson") => {
+            args.reject("misc crimson", &["query", "limit", "offset"])?;
+            lines.extend(crimson(member));
+        }
+        Some("rift") => {
+            args.reject("misc rift", &["query", "limit", "offset"])?;
+            lines.extend(rift(member));
+        }
+        Some("bestiary") => bestiary(&mut lines, member, query, count, args.offset),
+        Some(other) => bail!("unknown section '{other}', valid: {}", SECTIONS.join(", ")),
+    }
     Ok(finish(lines))
 }
 
-/// One figure per section; the section name is the line prefix.
 fn summary(member: &Value) -> Vec<String> {
     let kills = member["player_stats"]["kills"].as_object().map(total);
     let deaths = member["player_stats"]["deaths"].as_object().map(total);
@@ -77,9 +87,10 @@ fn summary(member: &Value) -> Vec<String> {
     ]
 }
 
-fn essence(member: &Value) -> Vec<String> {
+/// Headline and one row per essence held.
+fn essence(member: &Value) -> (String, Vec<String>) {
     let Some(essence) = member["currencies"]["essence"].as_object() else {
-        return unavailable("essence");
+        return (unavailable("essence").concat(), Vec::new());
     };
     let mut rows: Vec<(String, f64)> = essence
         .iter()
@@ -87,34 +98,36 @@ fn essence(member: &Value) -> Vec<String> {
         .collect();
     rows.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     let sum: f64 = rows.iter().map(|(_, amount)| amount).sum();
-
-    let mut lines = vec![format!("essence: {} total", num(sum))];
-    lines.extend(
-        rows.iter()
-            .filter(|(_, amount)| *amount > 0.0)
-            .map(|(name, amount)| format!("{name}: {}", num(*amount))),
-    );
-    lines
+    let rows = rows
+        .iter()
+        .filter(|(_, amount)| *amount > 0.0)
+        .map(|(name, amount)| format!("{name}: {}", num(*amount)))
+        .collect();
+    (format!("essence: {} total", num(sum)), rows)
 }
 
-fn kills(member: &Value, query: Option<&str>, count: usize, offset: usize) -> Vec<String> {
+fn kills(
+    lines: &mut Vec<String>,
+    member: &Value,
+    query: Option<&str>,
+    count: usize,
+    offset: usize,
+) {
     let stats = &member["player_stats"];
     let (Some(kills), Some(deaths)) = (stats["kills"].as_object(), stats["deaths"].as_object())
     else {
-        return unavailable("kills");
+        lines.extend(unavailable("kills"));
+        return;
     };
     let kill_counts = mob_counts(kills);
-    let death_counts = mob_counts(deaths);
-
-    let mut lines = vec![format!(
+    lines.push(format!(
         "kills: {} total, {} mobs",
         num(total(kills)),
         kill_counts.len()
-    )];
-    lines.extend(top_mobs(&kill_counts, query, count, offset));
+    ));
+    paged(lines, &mob_rows(&kill_counts, query), offset, count);
     lines.push(format!("deaths: {} total", num(total(deaths))));
-    lines.extend(top_mobs(&death_counts, query, count, offset));
-    lines
+    paged(lines, &mob_rows(&mob_counts(deaths), query), offset, count);
 }
 
 fn crimson(member: &Value) -> Vec<String> {
@@ -178,7 +191,7 @@ fn rift(member: &Value) -> Vec<String> {
     if purse.is_none() && visits.is_none() && souls.is_none() {
         return unavailable("rift");
     }
-    vec![
+    let mut lines = vec![
         format!(
             "motes: {} purse, {} lifetime, {} orb pickups",
             figure(purse),
@@ -190,24 +203,46 @@ fn rift(member: &Value) -> Vec<String> {
             "enigma souls found: {}",
             souls.map_or("-".to_string(), |n| n.to_string())
         ),
-    ]
+    ];
+    lines.push(timecharms(&member["rift"]["gallery"]["secured_trophies"]));
+    lines
 }
 
-fn bestiary(member: &Value, query: Option<&str>, count: usize, offset: usize) -> Vec<String> {
+fn timecharms(trophies: &Value) -> String {
+    let Some(trophies) = trophies.as_array() else {
+        return "timecharms: no data".to_string();
+    };
+    let names: Vec<String> = trophies
+        .iter()
+        .filter_map(|t| t["type"].as_str().map(title))
+        .collect();
+    format!(
+        "timecharms {}/{TIMECHARMS}: {}",
+        names.len(),
+        names.join(", ")
+    )
+}
+
+fn bestiary(
+    lines: &mut Vec<String>,
+    member: &Value,
+    query: Option<&str>,
+    count: usize,
+    offset: usize,
+) {
     let bestiary = &member["bestiary"];
     let Some(kills) = bestiary["kills"].as_object() else {
-        return unavailable("bestiary");
+        lines.extend(unavailable("bestiary"));
+        return;
     };
     let milestone = bestiary["milestone"]["last_claimed_milestone"].as_f64();
     let counts = mob_counts(kills);
-
-    let mut lines = vec![format!(
+    lines.push(format!(
         "bestiary: last milestone {}, {} entries",
         figure(milestone),
         counts.len()
-    )];
-    lines.extend(top_mobs(&counts, query, count, offset));
-    lines
+    ));
+    paged(lines, &mob_rows(&counts, query), offset, count);
 }
 
 /// Entries of a kill or death counter, without its `total` key.
@@ -222,23 +257,15 @@ fn total(map: &Map<String, Value>) -> f64 {
     mob_counts(map).iter().map(|(_, n)| n).sum()
 }
 
-fn top_mobs(
-    counts: &[(&str, f64)],
-    query: Option<&str>,
-    count: usize,
-    offset: usize,
-) -> Vec<String> {
+/// Matching mobs, most frequent first.
+fn mob_rows(counts: &[(&str, f64)], query: Option<&str>) -> Vec<String> {
     let mut matched: Vec<&(&str, f64)> = counts
         .iter()
-        .filter(|(id, _)| {
-            query.is_none_or(|q| id.contains(q) || title(id).to_lowercase().contains(q))
-        })
+        .filter(|(id, _)| query.is_none_or(|q| matches(id, q)))
         .collect();
     matched.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(b.0)));
     matched
         .into_iter()
-        .skip(offset)
-        .take(count)
         .map(|(id, n)| format!("{}: {}", title(id), num(*n)))
         .collect()
 }
@@ -264,7 +291,7 @@ mod tests {
             profile: None,
             section: section.map(str::to_string),
             query: query.map(str::to_string),
-            limit: Some(2),
+            limit: (section == Some("kills")).then_some(2),
             offset: 0,
             force: false,
         }

@@ -6,7 +6,7 @@ use serde_json::Value;
 use crate::{
     App,
     args::SectionArgs,
-    format::{finish, level_from_totals, num, title},
+    format::{finish, level_from_totals, matches, num, title},
     profile::Profile,
 };
 
@@ -38,11 +38,7 @@ enum Section {
 }
 
 pub async fn run(app: &App, args: &SectionArgs) -> Result<String> {
-    let wanted = args
-        .section
-        .as_deref()
-        .map(|s| s.trim().to_lowercase())
-        .filter(|s| !s.is_empty());
+    let wanted = args.section();
     let section = match wanted.as_deref() {
         None => Section::All,
         Some("mining") => Section::Mining,
@@ -52,6 +48,10 @@ pub async fn run(app: &App, args: &SectionArgs) -> Result<String> {
             "unknown skills section '{other}', valid: mining, farming, fishing (omit for all skills)"
         ),
     };
+    match section {
+        Section::All => args.reject("skills", &["limit", "offset"])?,
+        _ => args.reject("a skills section", &["query", "limit", "offset"])?,
+    }
     let profile = Profile::load(
         app,
         args.player.as_deref(),
@@ -65,7 +65,20 @@ pub async fn run(app: &App, args: &SectionArgs) -> Result<String> {
 
     let mut lines = vec![profile.header()];
     match section {
-        Section::All => lines.extend(summary(&skills)),
+        Section::All => match args.query() {
+            None => lines.extend(summary(&skills)),
+            Some(query) => {
+                let found: Vec<String> = skills
+                    .iter()
+                    .filter(|s| matches(&s.name, query))
+                    .map(describe)
+                    .collect();
+                if found.is_empty() {
+                    bail!("no skill matches '{query}'");
+                }
+                lines.extend(found);
+            }
+        },
         Section::Mining => {
             let leveling = app.neu.constants("leveling.json").await?;
             lines.push(describe_named(&skills, "MINING"));
@@ -231,7 +244,7 @@ fn mining(member: &Value, leveling: &Value) -> Result<Vec<String>> {
     let core = &member["mining_core"];
     let powder = |kind: &str| {
         format!(
-            "{} ({} spent)",
+            "{} available / {} spent",
             num(amount(&core[format!("powder_{kind}")])),
             num(amount(&core[format!("powder_spent_{kind}")]))
         )

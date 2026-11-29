@@ -7,6 +7,7 @@ use crate::{
     App,
     args::{WikiPageArgs, WikiSearchArgs, limit},
     format::{finish, strip_codes},
+    html,
 };
 
 const SITE: &str = "https://hypixelskyblock.minecraft.wiki";
@@ -39,23 +40,31 @@ pub async fn page(app: &App, args: &WikiPageArgs) -> Result<String> {
     if args.title.trim().is_empty() {
         bail!("title must not be empty");
     }
+    let prop = if args.rendered { "text" } else { "wikitext" };
     let body = api(
         app,
         &[
             ("action", "parse"),
             ("page", args.title.trim()),
-            ("prop", "wikitext"),
+            ("prop", prop),
             ("redirects", "1"),
+            ("disableeditsection", "1"),
+            ("disabletoc", "1"),
         ],
     )
     .await?;
     let title = body["parse"]["title"]
         .as_str()
         .context("wiki response has no page title")?;
-    let text = body["parse"]["wikitext"]
+    let text = body["parse"][prop]
         .as_str()
         .context("wiki response has no page text")?;
-    render_page(title, text, args.section.as_deref(), args.offset)
+    let text = if args.rendered {
+        html::to_text(text)
+    } else {
+        text.to_string()
+    };
+    render_page(title, &text, args.section.as_deref(), args.offset)
 }
 
 async fn api(app: &App, params: &[(&str, &str)]) -> Result<Value> {
@@ -176,24 +185,55 @@ fn heading(line: &str) -> Option<(usize, &str)> {
 /// Light wikitext cleanup: links become their label, color codes and formatting quotes go away.
 /// Templates stay, as their parameters carry the data (stats, recipes, drop chances).
 fn clean(line: &str) -> String {
-    let mut out = String::with_capacity(line.len());
-    let mut rest = line;
+    let text = unlink(line).replace("'''", "").replace("''", "");
+    strip_codes(&text)
+}
+
+/// Replaces every `[[target|label]]` with its label, honoring links and templates nested in it.
+fn unlink(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
     while let Some(start) = rest.find("[[") {
-        let Some(length) = rest[start + 2..].find("]]") else {
+        let Some((length, label_start)) = link_end(&rest[start + 2..]) else {
             break;
         };
         let inner = &rest[start + 2..start + 2 + length];
         out.push_str(&rest[..start]);
-        out.push_str(inner.rsplit('|').next().unwrap_or(inner));
+        out.push_str(&unlink(&inner[label_start..]));
         rest = &rest[start + length + 4..];
     }
     out.push_str(rest);
-    strip_codes(&out.replace("'''", "").replace("''", ""))
-        .trim()
-        .to_string()
+    out
 }
 
-fn wrap(line: &str) -> Vec<String> {
+/// For text following `[[`: the length up to the closing `]]`, and where the label begins
+/// (after the last `|` that belongs to this link, not to something nested).
+fn link_end(text: &str) -> Option<(usize, usize)> {
+    let bytes = text.as_bytes();
+    let (mut depth, mut label, mut i) = (0usize, 0, 0);
+    while i < bytes.len() {
+        match &bytes[i..(i + 2).min(bytes.len())] {
+            b"[[" | b"{{" => {
+                depth += 1;
+                i += 2;
+            }
+            b"]]" if depth == 0 => return Some((i, label)),
+            b"]]" | b"}}" => {
+                depth = depth.saturating_sub(1);
+                i += 2;
+            }
+            _ => {
+                if bytes[i] == b'|' && depth == 0 {
+                    label = i + 1;
+                }
+                i += 1;
+            }
+        }
+    }
+    None
+}
+
+pub fn wrap(line: &str) -> Vec<String> {
     if line.is_empty() {
         return Vec::new();
     }
@@ -215,23 +255,8 @@ fn wrap(line: &str) -> Vec<String> {
 }
 
 fn clean_snippet(snippet: &str) -> String {
-    let mut out = String::new();
-    let mut in_tag = false;
-    for c in snippet.chars() {
-        match c {
-            '<' => in_tag = true,
-            '>' => in_tag = false,
-            _ if !in_tag => out.push(c),
-            _ => {}
-        }
-    }
-    let text = out
-        .replace("&quot;", "\"")
-        .replace("&#039;", "'")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&amp;", "&");
-    text.split_whitespace()
+    html::to_text(snippet)
+        .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
         .chars()
@@ -270,6 +295,15 @@ mod tests {
         );
         let next = render_page("Long", &text, None, 12).unwrap();
         assert!(next.contains("continue with offset=2"));
+    }
+
+    #[test]
+    fn keeps_templates_nested_in_links_whole() {
+        assert_eq!(
+            clean("see [[Master Mode|{{red|MASTER MODE}}]] now"),
+            "see {{red|MASTER MODE}} now"
+        );
+        assert_eq!(clean("[[File:a.png|thumb|A [[Sword|blade]]]]!"), "A blade!");
     }
 
     #[test]

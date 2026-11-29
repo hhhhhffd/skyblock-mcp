@@ -7,7 +7,7 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use fastnbt::Value as Nbt;
 use serde_json::Value;
 
-use crate::format::strip_codes;
+use crate::format::{strip_codes, title};
 
 /// Cap on a decompressed container, far above any real one.
 const MAX_DECODED_BYTES: u64 = 32 * 1024 * 1024;
@@ -41,8 +41,20 @@ pub struct Item {
     pub stars: u32,
     /// Sorted by level, highest first.
     pub enchantments: Vec<(String, i32)>,
+    /// Applied upgrades besides stars, reforge and enchantments, e.g. `ether transmission`.
+    pub upgrades: Vec<String>,
+    /// Pet type (e.g. `GOLDEN_DRAGON`) when the item is a pet.
+    pub pet_type: Option<String>,
     /// Lore lines without color codes.
     pub lore: Vec<String>,
+}
+
+/// Backpack label with the slot number the game shows (the API counts from 0).
+pub fn backpack_label(key: &str) -> String {
+    match key.parse::<u32>() {
+        Ok(index) => format!("backpack {}", index + 1),
+        Err(_) => format!("backpack {key}"),
+    }
 }
 
 /// Decodes a `{ "data": "<base64>" }` container into its slots; empty slots are skipped.
@@ -99,11 +111,63 @@ fn item(slot: &Nbt) -> Option<Item> {
         count: child(slot, "Count").and_then(int).unwrap_or(1).max(0) as u32,
         rarity: lore.last().map(|l| rarity(l)).unwrap_or_default(),
         recombobulated: positive("rarity_upgrades") > 0,
-        reforge: attr("modifier").and_then(text),
+        reforge: attr("modifier").and_then(text).map(|m| reforge_name(&m)),
+        upgrades: upgrades(extra),
+        pet_type: attr("petInfo")
+            .and_then(text)
+            .and_then(|info| serde_json::from_str::<Value>(&info).ok())
+            .and_then(|info| info["type"].as_str().map(str::to_string)),
         stars: positive("upgrade_level").max(positive("dungeon_item_level")),
         enchantments,
         lore,
     })
+}
+
+/// Display name of a reforge; a few stone reforges are stored under the stone's id.
+fn reforge_name(modifier: &str) -> String {
+    match modifier {
+        "aote_stone" => "Warped".to_string(),
+        other => title(other),
+    }
+}
+
+fn upgrades(extra: Option<&Nbt>) -> Vec<String> {
+    let attr = |name: &str| extra.and_then(|e| child(e, name));
+    let count = |name: &str| attr(name).and_then(int).unwrap_or(0);
+    let mut found = Vec::new();
+    if count("rarity_upgrades") > 0 {
+        found.push("recomb".to_string());
+    }
+    if count("ethermerge") > 0 {
+        found.push("ether transmission".to_string());
+    }
+    for (key, label) in [
+        ("tuned_transmission", "transmission tuner"),
+        ("hot_potato_count", "potato books"),
+        ("art_of_war_count", "art of war"),
+        ("wood_singularity_count", "wood singularity"),
+    ] {
+        let n = count(key);
+        if n > 0 {
+            found.push(format!("{label} {n}"));
+        }
+    }
+    if let Some(Nbt::List(scrolls)) = attr("ability_scroll") {
+        found.extend(scrolls.iter().filter_map(text).map(|s| title(&s)));
+    }
+    for key in [
+        "power_ability_scroll",
+        "drill_part_engine",
+        "drill_part_fuel_tank",
+        "drill_part_upgrade_module",
+        "skin",
+        "dye_item",
+    ] {
+        if let Some(value) = attr(key).and_then(text) {
+            found.push(title(&value));
+        }
+    }
+    found
 }
 
 fn rarity(line: &str) -> String {
@@ -189,6 +253,7 @@ mod tests {
         assert_eq!(item.name, "Heroic Hyperion ✪");
         assert_eq!(item.rarity, "LEGENDARY");
         assert_eq!(item.stars, 5);
+        assert_eq!(item.reforge.as_deref(), Some("Heroic"));
         assert_eq!(item.enchantments, [("sharpness".to_string(), 7)]);
     }
 }

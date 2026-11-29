@@ -17,14 +17,17 @@
 | `collections`, `minions`, `misc` | коллекции, миньоны, эссенция, киллы, Crimson Isle, Rift, bestiary |
 | `networth` | оценка по категориям |
 | `bazaar`, `auctions`, `item` | рынок и справочник предметов |
-| `wiki_search`, `wiki_page` | поиск и чтение community-вики |
+| `wiki_search`, `wiki_page` | поиск и чтение community-вики (`rendered=true` раскрывает шаблоны) |
+| `forum_search`, `forum_thread` | советы игроков из SkyBlock-разделов форума Hypixel |
 | `guide` | как пользоваться тулами и экономить контекст |
 
 Профильные тулы принимают `player` (ник или UUID, по умолчанию `SKYBLOCK_IGN`), `profile` и `force`.
-Каждый ответ ограничен примерно 4 КБ.
+Каждый ответ ограничен примерно 4 КБ; обрезанный список сообщает следующий `offset`.
+Аргументы, которые вид не поддерживает, возвращают ошибку.
+`auctions` умеет фильтровать по улучшениям (`with`) и звёздам (`min_stars`).
 
 Кэш: профиль, музей, garden и предметы по 15 с, Bazaar 20 с, аукционы 60 с, таблицы скиллов и коллекций 1 час,
-константы NEU 6 часов. `force=true` берёт свежие данные.
+константы NEU 6 часов, поиск форума 10 минут, треды 5 минут. `force=true` берёт свежие данные.
 
 ## Сборка
 
@@ -67,6 +70,7 @@ scripts/call.sh bazaar '{"query":"enchanted diamond"}'
 - Networth и magical power — расчётные значения, они могут расходиться с игрой и SkyCrypt.
 - Список недостающих аксессуаров приблизительный.
 - Вики — `hypixelskyblock.minecraft.wiki`; официальная `wiki.hypixel.net` не отдаёт API серверам.
+- Форум читается гостем со страниц сайта (API нет): при смене вёрстки тулы форума сломаются первыми.
 - Ключ Hypixel: текст заявки в [HYPIXEL_APPLICATION.md](HYPIXEL_APPLICATION.md).
 
 ## Источники
@@ -75,5 +79,6 @@ scripts/call.sh bazaar '{"query":"enchanted diamond"}'
 Данные: Hypixel API, Mojang API,
 [NotEnoughUpdates-REPO](https://github.com/NotEnoughUpdates/NotEnoughUpdates-REPO),
 [SkyHelperBot/Prices](https://github.com/SkyHelperBot/Prices),
-[Hypixel SkyBlock Wiki](https://hypixelskyblock.minecraft.wiki) (CC BY-NC-SA).
+[Hypixel SkyBlock Wiki](https://hypixelskyblock.minecraft.wiki) (CC BY-NC-SA),
+[Hypixel Forums](https://hypixel.net/forums/).
 Проект не связан с Hypixel и Mojang.

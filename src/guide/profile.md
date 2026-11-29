@@ -5,4 +5,6 @@
 - "inventory API disabled" or empty containers: the player must enable it in SkyBlock Menu > Settings > API Settings.
 - Hypixel data lags behind the game: it updates when the player switches servers or on autosave.
 - To find an item anywhere: `inventory` with only `query`.
+- Backpacks are numbered as in game (from 1).
+- Powder shows the raw API fields: available and spent.
 - Networth is an estimate from third-party price data.

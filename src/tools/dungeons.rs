@@ -5,21 +5,17 @@ use serde_json::Value;
 
 use crate::{
     App,
-    args::SectionArgs,
-    format::{finish, num},
+    args::{SectionArgs, limit},
+    format::{finish, matches, num, paged},
     profile::Profile,
     tools::skills::{self, cumulative, from_xp},
 };
 
-/// Floors of the Catacombs; floor 0 (the entrance) has no stats of its own.
-const FLOORS: std::ops::RangeInclusive<usize> = 1..=7;
+/// Floors of the Catacombs; floor 0 is the entrance.
+const FLOORS: std::ops::RangeInclusive<usize> = 0..=7;
 
 pub async fn run(app: &App, args: &SectionArgs) -> Result<String> {
-    let wanted = args
-        .section
-        .as_deref()
-        .map(|s| s.trim().to_lowercase())
-        .filter(|s| !s.is_empty());
+    let wanted = args.section();
     let section = match wanted.as_deref() {
         None => None,
         Some("floors") => Some(("catacombs", "F")),
@@ -28,6 +24,9 @@ pub async fn run(app: &App, args: &SectionArgs) -> Result<String> {
             "unknown dungeons section '{other}', valid: floors, master (omit for the summary)"
         ),
     };
+    if section.is_none() {
+        args.reject("the dungeons summary", &["query", "limit", "offset"])?;
+    }
     let profile = Profile::load(
         app,
         args.player.as_deref(),
@@ -42,7 +41,17 @@ pub async fn run(app: &App, args: &SectionArgs) -> Result<String> {
     match section {
         None => lines.extend(summary(dungeons, &leveling)?),
         Some((dungeon_type, prefix)) => {
-            lines.extend(floors(&dungeons["dungeon_types"][dungeon_type], prefix))
+            let rows: Vec<String> = floors(&dungeons["dungeon_types"][dungeon_type], prefix)
+                .into_iter()
+                .filter(|row| {
+                    let floor = row.split(':').next().unwrap_or_default();
+                    args.query().is_none_or(|q| matches(floor, q))
+                })
+                .collect();
+            if rows.is_empty() {
+                lines.push("no floor matches".into());
+            }
+            paged(&mut lines, &rows, args.offset, limit(args.limit, 10));
         }
     }
     Ok(finish(lines))
@@ -85,10 +94,10 @@ fn summary(dungeons: &Value, leveling: &Value) -> Result<Vec<String>> {
     ));
     lines.extend(classes.iter().map(skills::describe));
 
-    lines.push(format!(
-        "Secrets found {}",
-        num(amount(&dungeons["secrets"]))
-    ));
+    let secrets = dungeons["secrets"]
+        .as_f64()
+        .map_or_else(|| "no data".to_string(), num);
+    lines.push(format!("Secrets found {secrets}"));
     let normal = types["catacombs"]["highest_tier_completed"]
         .as_u64()
         .map_or("none".to_string(), |floor| format!("F{floor}"));
@@ -106,6 +115,8 @@ fn floors(dungeon_type: &Value, prefix: &str) -> Vec<String> {
         return vec!["No dungeon data".to_string()];
     }
     FLOORS
+        // Master mode has no entrance.
+        .filter(|&floor| floor > 0 || prefix == "F")
         .map(|floor| {
             let key = floor.to_string();
             let runs = amount(&dungeon_type["tier_completions"][&key]);
@@ -117,8 +128,12 @@ fn floors(dungeon_type: &Value, prefix: &str) -> Vec<String> {
                 Some(ms) => clock(ms),
                 None => "-".to_string(),
             };
+            let name = match floor {
+                0 if prefix == "F" => "Entrance".to_string(),
+                _ => format!("{prefix}{floor}"),
+            };
             format!(
-                "{prefix}{floor}: {} runs, best score {score}, fastest S+ {fastest}",
+                "{name}: {} runs, best score {score}, fastest S+ {fastest}",
                 num(runs)
             )
         })
@@ -129,6 +144,7 @@ fn floors(dungeon_type: &Value, prefix: &str) -> Vec<String> {
 fn highest_floor(completions: &Value) -> Option<usize> {
     FLOORS
         .rev()
+        .filter(|&floor| floor > 0)
         .find(|floor| amount(&completions[floor.to_string()]) > 0.0)
 }
 
@@ -155,9 +171,9 @@ mod tests {
             "fastest_time_s_plus": {"7": 495711.0},
         });
         let lines = floors(&catacombs, "F");
-        assert_eq!(lines.len(), 7);
-        assert_eq!(lines[6], "F7: 2 runs, best score 280, fastest S+ 8:16");
-        assert_eq!(lines[0], "F1: 0 runs, best score -, fastest S+ -");
+        assert_eq!(lines.len(), 8);
+        assert_eq!(lines[7], "F7: 2 runs, best score 280, fastest S+ 8:16");
+        assert_eq!(lines[0], "Entrance: 0 runs, best score -, fastest S+ -");
     }
 
     #[test]

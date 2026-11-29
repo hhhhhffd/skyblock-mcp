@@ -42,18 +42,22 @@ pub async fn run(app: &App, args: &PlayerArgs) -> Result<String> {
         None => "unknown".to_string(),
     };
 
+    let purse = member["currencies"]["coin_purse"].as_f64().map_or_else(
+        || "no data".to_string(),
+        |coins| format!("{} coins", num(coins)),
+    );
+    let magical_power = power["highest_magical_power"]
+        .as_f64()
+        .map_or_else(|| "no data".to_string(), num);
+
     let lines = vec![
         profile.header(),
         skyblock_level(member),
-        format!(
-            "Purse {} coins, {bank}",
-            num(member["currencies"]["coin_purse"].as_f64().unwrap_or(0.0))
-        ),
+        format!("Purse {purse}, {bank}"),
         fairy_souls(member),
         format!("Skill average {average}"),
         format!(
-            "Highest magical power {}, selected power {}",
-            num(power["highest_magical_power"].as_f64().unwrap_or(0.0)),
+            "Highest magical power {magical_power}, selected power {}",
             power["selected_power"]
                 .as_str()
                 .map_or("none".to_string(), title)

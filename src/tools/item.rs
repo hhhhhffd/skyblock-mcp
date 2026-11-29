@@ -8,7 +8,7 @@ use serde_json::Value;
 use crate::{
     App,
     args::{SearchArgs, limit},
-    format::{finish, num, strip_codes, title},
+    format::{finish, num, paged, squash, strip_codes, title},
 };
 
 pub async fn run(app: &App, args: &SearchArgs) -> Result<String> {
@@ -30,7 +30,7 @@ fn render(data: &Value, args: &SearchArgs) -> Result<String> {
     let items = data["items"]
         .as_array()
         .context("items response has no items")?;
-    let query = args.query.trim().to_lowercase();
+    let query = squash(&args.query);
     if query.is_empty() {
         bail!("query must not be empty");
     }
@@ -44,10 +44,10 @@ fn render(data: &Value, args: &SearchArgs) -> Result<String> {
     let mut found: Vec<&Value> = items
         .iter()
         .filter(|i| {
-            name(i).to_lowercase().contains(&query)
+            squash(&name(i)).contains(&query)
                 || i["id"]
                     .as_str()
-                    .is_some_and(|id| id.to_lowercase().contains(&query))
+                    .is_some_and(|id| squash(id).contains(&query))
         })
         .collect();
     if found.is_empty() {
@@ -56,7 +56,8 @@ fn render(data: &Value, args: &SearchArgs) -> Result<String> {
     found.sort_by_key(|i| (!exact(i), name(i)));
 
     let mut lines = vec![format!("{} match(es)", found.len())];
-    for item in found.iter().skip(args.offset).take(limit(args.limit, 10)) {
+    let mut rows = Vec::new();
+    for item in &found {
         let mut line = format!(
             "{} [{}] {}",
             name(item),
@@ -76,7 +77,8 @@ fn render(data: &Value, args: &SearchArgs) -> Result<String> {
                 .collect();
             line.push_str(&format!(", {}", stats.join(", ")));
         }
-        lines.push(line);
+        rows.push(line);
     }
+    paged(&mut lines, &rows, args.offset, limit(args.limit, 10));
     Ok(finish(lines))
 }

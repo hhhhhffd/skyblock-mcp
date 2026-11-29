@@ -2,13 +2,13 @@
 
 use std::cmp::Reverse;
 
-use anyhow::{Result, bail};
+use anyhow::Result;
 use serde_json::Value;
 
 use crate::{
     App,
     args::{SectionArgs, limit},
-    format::{finish, title},
+    format::{finish, matches, paged, title},
     profile::Profile,
 };
 
@@ -19,13 +19,7 @@ const DEFAULT_MAX_LEVEL: usize = 100;
 const LIST_LIMIT: usize = 20;
 
 pub async fn run(app: &App, args: &SectionArgs) -> Result<String> {
-    if args
-        .section
-        .as_deref()
-        .is_some_and(|s| !s.trim().is_empty())
-    {
-        bail!("pets takes no section, use query to filter by name");
-    }
+    args.reject("pets", &["section"])?;
     let profile = Profile::load(
         app,
         args.player.as_deref(),
@@ -56,20 +50,12 @@ fn render(header: &str, member: &Value, constants: &Value, args: &SectionArgs) -
             "{header}\npet data is not available (API disabled?)"
         ));
     };
-    let query = args
-        .query
-        .as_deref()
-        .map(|q| q.trim().to_lowercase())
-        .filter(|q| !q.is_empty());
+    let query = args.query();
 
     let mut rows: Vec<PetRow> = pets
         .iter()
         .map(|pet| row(pet, constants))
-        .filter(|row| {
-            query
-                .as_ref()
-                .is_none_or(|q| row.name.to_lowercase().contains(q))
-        })
+        .filter(|row| query.is_none_or(|q| matches(&row.name, q)))
         .collect();
     // Active pet first, then rarity, then level, then name.
     rows.sort_by_key(|row| {
@@ -82,11 +68,12 @@ fn render(header: &str, member: &Value, constants: &Value, args: &SectionArgs) -
     });
 
     let mut lines = vec![header.to_string(), format!("{} pet(s) match", rows.len())];
-    lines.extend(
-        rows.iter()
-            .skip(args.offset)
-            .take(limit(args.limit, LIST_LIMIT))
-            .map(line),
+    let rows: Vec<String> = rows.iter().map(line).collect();
+    paged(
+        &mut lines,
+        &rows,
+        args.offset,
+        limit(args.limit, LIST_LIMIT),
     );
     Ok(finish(lines))
 }

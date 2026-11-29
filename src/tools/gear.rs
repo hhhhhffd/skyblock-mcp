@@ -8,8 +8,8 @@ use serde_json::Value;
 use crate::{
     App,
     args::{SectionArgs, limit},
-    format::{finish, title},
-    inventory::{Item, decode_container},
+    format::{finish, matches, paged, title},
+    inventory::{Item, backpack_label, decode_container},
     profile::Profile,
 };
 
@@ -45,14 +45,13 @@ pub async fn run(app: &App, args: &SectionArgs) -> Result<String> {
     )
     .await?;
     let member = profile.member();
-    let query = args
-        .query
-        .as_deref()
-        .unwrap_or_default()
-        .trim()
-        .to_lowercase();
+    let query = args.query().unwrap_or_default().to_string();
+    let section = args.section();
+    if !matches!(section.as_deref(), Some("weapons" | "wardrobe")) {
+        args.reject("equipped gear", &["limit", "offset"])?;
+    }
     let mut lines = vec![profile.header()];
-    match args.section.as_deref().map(str::to_lowercase).as_deref() {
+    match section.as_deref() {
         None => {
             let armor = decode_container(&member["inventory"]["inv_armor"])?;
             let equipment = decode_container(&member["inventory"]["equipment_contents"])?;
@@ -60,23 +59,35 @@ pub async fn run(app: &App, args: &SectionArgs) -> Result<String> {
                 bail!("inventory API is disabled for this profile, gear is unavailable");
             }
             lines.push("Armor:".into());
-            push_items(&mut lines, armor.unwrap_or_default().iter());
+            push_items(
+                &mut lines,
+                armor.iter().flatten().filter(|i| matches_item(i, &query)),
+            );
             lines.push("Equipment:".into());
-            push_items(&mut lines, equipment.unwrap_or_default().iter());
+            push_items(
+                &mut lines,
+                equipment
+                    .iter()
+                    .flatten()
+                    .filter(|i| matches_item(i, &query)),
+            );
         }
         Some("armor") => {
             let armor = present(
                 decode_container(&member["inventory"]["inv_armor"])?,
                 "armor",
             )?;
-            push_items(&mut lines, armor.iter().filter(|i| matches(i, &query)));
+            push_items(&mut lines, armor.iter().filter(|i| matches_item(i, &query)));
         }
         Some("equipment") => {
             let equipment = present(
                 decode_container(&member["inventory"]["equipment_contents"])?,
                 "equipment",
             )?;
-            push_items(&mut lines, equipment.iter().filter(|i| matches(i, &query)));
+            push_items(
+                &mut lines,
+                equipment.iter().filter(|i| matches_item(i, &query)),
+            );
         }
         Some("weapons") => weapons(member, args, &query, &mut lines)?,
         Some("wardrobe") => wardrobe(member, args, &query, &mut lines)?,
@@ -93,8 +104,8 @@ fn present(items: Option<Vec<Item>>, what: &str) -> Result<Vec<Item>> {
     })
 }
 
-fn matches(item: &Item, query: &str) -> bool {
-    query.is_empty() || item.name.to_lowercase().contains(query)
+fn matches_item(item: &Item, query: &str) -> bool {
+    matches(&item.name, query) || matches(&item.id, query)
 }
 
 fn push_items<'a>(lines: &mut Vec<String>, items: impl Iterator<Item = &'a Item>) {
@@ -137,7 +148,7 @@ fn describe(item: &Item) -> String {
         parts.push(format!("stars {}", item.stars));
     }
     if let Some(reforge) = &item.reforge {
-        parts.push(format!("reforge {}", title(reforge)));
+        parts.push(format!("reforge {reforge}"));
     }
     if !item.enchantments.is_empty() {
         let shown: Vec<String> = item
@@ -181,10 +192,7 @@ fn weapons(member: &Value, args: &SectionArgs, query: &str, lines: &mut Vec<Stri
         let mut keys: Vec<&String> = backpacks.keys().collect();
         keys.sort_by_key(|k| k.parse::<u32>().unwrap_or(u32::MAX));
         for key in keys {
-            sources.push((
-                format!("backpack {key}"),
-                decode_container(&backpacks[key])?,
-            ));
+            sources.push((backpack_label(key), decode_container(&backpacks[key])?));
         }
     }
     if sources.iter().all(|(_, items)| items.is_none()) {
@@ -198,7 +206,7 @@ fn weapons(member: &Value, args: &SectionArgs, query: &str, lines: &mut Vec<Stri
                 .lore
                 .last()
                 .is_some_and(|line| WEAPON_WORDS.iter().any(|word| line.contains(word)));
-            if is_weapon && matches(item, query) {
+            if is_weapon && matches_item(item, query) {
                 found.push((location.as_str(), item));
             }
         }
@@ -206,9 +214,11 @@ fn weapons(member: &Value, args: &SectionArgs, query: &str, lines: &mut Vec<Stri
     found.sort_by_key(|(_, item)| std::cmp::Reverse(rarity_rank(&item.rarity)));
 
     lines.push(format!("{} weapon(s) in storage", found.len()));
-    for (location, item) in found.iter().skip(args.offset).take(limit(args.limit, 10)) {
-        lines.push(format!("- {} ({location})", describe(item)));
-    }
+    let rows: Vec<String> = found
+        .iter()
+        .map(|(location, item)| format!("- {} ({location})", describe(item)))
+        .collect();
+    paged(lines, &rows, args.offset, limit(args.limit, 10));
     Ok(())
 }
 
@@ -283,14 +293,14 @@ fn wardrobe(
             }
         }
     }
-    entries.retain(|line| query.is_empty() || line.to_lowercase().contains(query));
+    entries.retain(|line| matches(line, query));
     lines.push(format!("{} wardrobe entries", entries.len()));
-    lines.extend(
-        entries
-            .into_iter()
-            .skip(args.offset)
-            .take(limit(args.limit, DEFAULT_WARDROBE_LIMIT))
-            .map(|line| format!("- {line}")),
+    let rows: Vec<String> = entries.iter().map(|line| format!("- {line}")).collect();
+    paged(
+        lines,
+        &rows,
+        args.offset,
+        limit(args.limit, DEFAULT_WARDROBE_LIMIT),
     );
     Ok(())
 }
@@ -352,7 +362,7 @@ mod tests {
             name: "Heroic Hyperion ✪✪".into(),
             rarity: "LEGENDARY".into(),
             stars: 2,
-            reforge: Some("heroic".into()),
+            reforge: Some("Heroic".into()),
             enchantments: vec![
                 ("sharpness".into(), 7),
                 ("ultimate_wise".into(), 5),

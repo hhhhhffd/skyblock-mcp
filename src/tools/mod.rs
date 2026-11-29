@@ -3,6 +3,7 @@ pub mod auctions;
 pub mod bazaar;
 pub mod collections;
 pub mod dungeons;
+pub mod forum;
 pub mod gear;
 pub mod guide;
 pub mod inventory;

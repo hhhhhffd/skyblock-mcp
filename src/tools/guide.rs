@@ -1,10 +1,11 @@
 //! Usage guide shipped inside the binary.
 
-const TOPICS: [(&str, &str); 5] = [
+const TOPICS: [(&str, &str); 6] = [
     ("overview", include_str!("../guide/overview.md")),
     ("profile", include_str!("../guide/profile.md")),
     ("market", include_str!("../guide/market.md")),
     ("wiki", include_str!("../guide/wiki.md")),
+    ("forum", include_str!("../guide/forum.md")),
     ("context", include_str!("../guide/context.md")),
 ];
 

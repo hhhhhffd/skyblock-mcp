@@ -2,13 +2,13 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use serde_json::{Map, Value};
 
 use crate::{
     App,
     args::{SectionArgs, limit},
-    format::{finish, title},
+    format::{finish, matches, paged, strip_codes, title},
     profile::Profile,
 };
 
@@ -47,13 +47,7 @@ const SLOTS: [(usize, usize); 26] = [
 const SLOT_UPGRADE: &str = "minion_slots";
 
 pub async fn run(app: &App, args: &SectionArgs) -> Result<String> {
-    if args
-        .section
-        .as_deref()
-        .is_some_and(|s| !s.trim().is_empty())
-    {
-        bail!("minions takes no section, use query to filter by name");
-    }
+    args.reject("minions", &["section"])?;
     let profile = Profile::load(
         app,
         args.player.as_deref(),
@@ -110,18 +104,14 @@ fn render(
 
     let unique: usize = crafted.values().map(BTreeSet::len).sum();
     let max_tiers = generator_max_tiers(items);
-    let query = args
-        .query
-        .as_deref()
-        .map(|q| q.trim().to_lowercase())
-        .filter(|q| !q.is_empty());
+    let names = generator_names(items);
+    let name_of = |minion: &str| names.get(minion).cloned().unwrap_or_else(|| title(minion));
+    let query = args.query();
 
     let mut rows: Vec<(&str, u32, Option<u32>)> = crafted
         .iter()
         .filter(|(minion, _)| {
-            query.as_ref().is_none_or(|q| {
-                minion.to_lowercase().contains(q) || title(minion).to_lowercase().contains(q)
-            })
+            query.is_none_or(|q| matches(minion, q) || matches(&name_of(minion), q))
         })
         .filter_map(|(minion, tiers)| {
             let highest = *tiers.last()?;
@@ -155,15 +145,14 @@ fn render(
         slot_line,
         format!("{} minion(s) match", rows.len()),
     ];
-    lines.extend(
-        rows.iter()
-            .skip(args.offset)
-            .take(limit(args.limit, 50))
-            .map(|(minion, tier, max)| match max {
-                Some(max) => format!("{}: tier {tier}/{max}", title(minion)),
-                None => format!("{}: tier {tier}", title(minion)),
-            }),
-    );
+    let rows: Vec<String> = rows
+        .iter()
+        .map(|(minion, tier, max)| match max {
+            Some(max) => format!("{}: tier {tier}/{max}", name_of(minion)),
+            None => format!("{}: tier {tier}", name_of(minion)),
+        })
+        .collect();
+    paged(&mut lines, &rows, args.offset, limit(args.limit, 50));
     Ok(finish(lines))
 }
 
@@ -200,6 +189,20 @@ fn generator_max_tiers(items: &Value) -> HashMap<&str, u32> {
         *highest = (*highest).max(tier);
     }
     max
+}
+
+/// Minion id to in-game name, from the tier 1 item (`Cave Spider Minion I`).
+fn generator_names(items: &Value) -> HashMap<&str, String> {
+    items["items"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|item| {
+            let minion = item["id"].as_str()?.strip_suffix("_GENERATOR_1")?;
+            let name = strip_codes(item["name"].as_str()?);
+            Some((minion, name.strip_suffix(" Minion I")?.to_string()))
+        })
+        .collect()
 }
 
 #[cfg(test)]
