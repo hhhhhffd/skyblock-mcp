@@ -80,7 +80,7 @@ impl SkyblockServer {
     }
 
     #[tool(
-        description = "Accessory bag and magical power. section: omit for summary, owned, missing, duplicates.",
+        description = "Accessory bag and magical power. section: omit for summary (takes no query, limit or offset), owned, missing, duplicates.",
         annotations(read_only_hint = true)
     )]
     async fn accessories(&self, Parameters(args): Parameters<SectionArgs>) -> CallToolResult {
@@ -136,7 +136,7 @@ impl SkyblockServer {
     }
 
     #[tool(
-        description = "Other data. section: essence, kills, crimson, rift, bestiary; omit for the list.",
+        description = "Other data. section: essence, kills, crimson, rift, bestiary; omit for the list. query, limit and offset work with essence, kills and bestiary only.",
         annotations(read_only_hint = true)
     )]
     async fn misc(&self, Parameters(args): Parameters<SectionArgs>) -> CallToolResult {
@@ -144,7 +144,7 @@ impl SkyblockServer {
     }
 
     #[tool(
-        description = "Estimated networth by category. section: a category (inventory, enderchest, storage, armor, equipment, wardrobe, accessories, pets, sacks, museum, essence, personal_vault, fishing_bag, potion_bag, quiver, sacks_bag, candy_inventory, carnival_mask_inventory, farming_toolkit, hunting_toolkit) to list its items by value.",
+        description = "Estimated networth by category. section: a category (inventory, enderchest, storage, armor, equipment, wardrobe, accessories, pets, sacks, museum, essence, personal_vault, fishing_bag, potion_bag, quiver, sacks_bag, candy_inventory, carnival_mask_inventory, farming_toolkit, hunting_toolkit) to list its items by value. query, limit and offset need a section.",
         annotations(read_only_hint = true)
     )]
     async fn networth(&self, Parameters(args): Parameters<SectionArgs>) -> CallToolResult {
