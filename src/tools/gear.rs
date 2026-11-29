@@ -51,8 +51,11 @@ pub async fn run(app: &App, args: &SectionArgs) -> Result<String> {
     let section = args.section();
     let lists = matches!(section.as_deref(), Some("weapons" | "wardrobe"))
         || (section.is_none() && query.is_some());
-    if !lists {
-        args.reject("equipped gear", &["limit", "offset"])?;
+    if !lists && (args.limit.is_some() || args.offset > 0) {
+        let shown = section.as_deref().unwrap_or("the summary");
+        bail!(
+            "limit and offset work with section weapons or wardrobe, or with a query, not with {shown}"
+        );
     }
     let mut lines = vec![profile.header()];
     match section.as_deref() {
