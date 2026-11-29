@@ -95,6 +95,18 @@ pub fn enchant_name(id: &str) -> String {
 /// A wanted upgrade written with an enchantment id ("ultimate reiterate 5", "dragon hunter"),
 /// rewritten to the game name. Other text is returned unchanged.
 pub fn game_term(term: &str) -> String {
+    // Most ultimate enchantments drop the word in game.
+    let term = match term.split_once([' ', '_']) {
+        Some((first, rest))
+            if first.eq_ignore_ascii_case("ultimate")
+                && !NAMED_ULTIMATE
+                    .iter()
+                    .any(|id| squash(rest).starts_with(&squash(&id["ultimate".len()..]))) =>
+        {
+            rest
+        }
+        _ => term,
+    };
     let name = term.trim_end_matches(|c: char| c.is_ascii_digit() || c == ' ');
     let level = term[name.len()..].trim();
     let wanted = squash(name);
@@ -112,7 +124,7 @@ pub fn game_term(term: &str) -> String {
         Some(id) => format!("{} {level}", enchant_name(id))
             .trim_end()
             .to_string(),
-        None => term.to_string(),
+        None => term.replace('_', " "),
     }
 }
 
@@ -361,6 +373,9 @@ mod tests {
         assert_eq!(game_term("reiterate"), "Duplex");
         assert_eq!(game_term("looting new 6"), "Looting 6");
         assert_eq!(game_term("protection 5"), "protection 5");
+        assert_eq!(game_term("ultimate combo 5"), "combo 5");
+        assert_eq!(game_term("Ultimate_Soul_Eater"), "Soul Eater");
+        assert_eq!(game_term("ultimate wise 5"), "ultimate wise 5");
     }
 
     #[test]

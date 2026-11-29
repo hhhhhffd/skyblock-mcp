@@ -9,7 +9,7 @@ use crate::{
     App,
     args::{SectionArgs, limit},
     format::{finish, matches, num, paged, title},
-    inventory::{Item, backpack_label, decode_container, decode_tool, enchant_name},
+    inventory::{Item, backpack_label, decode_container, decode_tool, enchant_name, game_term},
     profile::Profile,
     tools::item::names,
 };
@@ -410,7 +410,12 @@ fn list(
 ) {
     let stacks: Vec<Stack> = aggregate(entries)
         .into_iter()
-        .filter(|s| query.is_none_or(|q| matches(&s.name, q) || matches(&s.id, q)))
+        .filter(|s| {
+            query.is_none_or(|q| {
+                // Books are named by their enchantments, which the query may give by id.
+                matches(&s.name, q) || matches(&s.id, q) || matches(&s.name, &game_term(q))
+            })
+        })
         .collect();
     let filter = query.map_or_else(String::new, |q| format!(" matching '{q}'"));
     lines.push(format!("{} item type(s) {scope}{filter}", stacks.len()));
