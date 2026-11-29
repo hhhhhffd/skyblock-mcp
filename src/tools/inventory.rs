@@ -2,14 +2,14 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use serde_json::Value;
 
 use crate::{
     App,
     args::{SectionArgs, limit},
     format::{finish, matches, num, paged, title},
-    inventory::{Item, backpack_label, decode_container, decode_tool},
+    inventory::{Item, backpack_label, decode_container, decode_tool, enchant_name},
     profile::Profile,
     tools::item::names,
 };
@@ -40,7 +40,8 @@ pub async fn run(app: &App, args: &SectionArgs) -> Result<String> {
     )
     .await?;
     let items = app.hypixel.items(args.force).await?;
-    let storage = Storage::read(profile.member(), &names(&items))?;
+    let storage =
+        Storage::read(profile.member(), &names(&items)).with_context(|| profile.header())?;
     let query = args.query();
     let mut lines = vec![profile.header()];
     if profile.member()["inventory"]["inv_contents"].is_null() {
@@ -324,7 +325,7 @@ fn display_name(item: &Item) -> String {
         let enchantments: Vec<String> = item
             .enchantments
             .iter()
-            .map(|(id, level)| format!("{} {level}", title(id)))
+            .map(|(id, level)| format!("{} {level}", enchant_name(id)))
             .collect();
         format!("{name} ({})", enchantments.join(", "))
     } else if name.is_empty() {

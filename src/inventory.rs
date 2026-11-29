@@ -7,7 +7,7 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use fastnbt::Value as Nbt;
 use serde_json::Value;
 
-use crate::format::{strip_codes, title};
+use crate::format::{squash, strip_codes, title};
 
 /// Cap on a decompressed container, far above any real one.
 const MAX_DECODED_BYTES: u64 = 32 * 1024 * 1024;
@@ -49,6 +49,83 @@ pub struct Item {
     pub held_item: Option<String>,
     /// Lore lines without color codes.
     pub lore: Vec<String>,
+}
+
+/// Enchantments the game calls something else than their id says, as item lore shows them.
+const RENAMED_ENCHANTMENTS: [(&str, &str); 14] = [
+    ("aiming", "Dragon Tracer"),
+    ("arcane", "Woodsplitter"),
+    ("dragon_hunter", "Gravity"),
+    ("ferocious_mana", "Vivacious Vitality"),
+    ("hardened_mana", "Hardened Vitality"),
+    ("looting_new", "Looting"),
+    ("magmarizer", "Pyroclasm"),
+    ("mana_vampire", "Vampiric Vitality"),
+    ("pristine", "Prismatic"),
+    ("strong_mana", "Strong Vitality"),
+    ("syphon", "Drain"),
+    ("turbo_cactus", "Turbo-Cacti"),
+    ("turbo_coco", "Turbo-Cocoa"),
+    ("ultimate_reiterate", "Duplex"),
+];
+
+/// Ultimate enchantments that keep the word in their game name.
+const NAMED_ULTIMATE: [&str; 2] = ["ultimate_jerry", "ultimate_wise"];
+
+/// Glyphs of dungeon stars and the numbers of master stars.
+const STAR_GLYPHS: [char; 6] = ['✪', '➊', '➋', '➌', '➍', '➎'];
+/// Stars the name can show as glyphs; higher ones differ only by color, which is removed.
+const GLYPH_STARS: u32 = 5;
+
+/// The name the game shows for an enchantment id.
+pub fn enchant_name(id: &str) -> String {
+    let id = id.to_ascii_lowercase();
+    if let Some((_, name)) = RENAMED_ENCHANTMENTS.iter().find(|(known, _)| *known == id) {
+        return name.to_string();
+    }
+    if id == "ultimate_bobbin_time" {
+        return "Bobbin' Time".to_string();
+    }
+    match id.strip_prefix("ultimate_") {
+        Some(rest) if !NAMED_ULTIMATE.contains(&id.as_str()) => title(rest),
+        _ => title(&id),
+    }
+}
+
+/// A wanted upgrade written with an enchantment id ("ultimate reiterate 5", "dragon hunter"),
+/// rewritten to the game name. Other text is returned unchanged.
+pub fn game_term(term: &str) -> String {
+    let name = term.trim_end_matches(|c: char| c.is_ascii_digit() || c == ' ');
+    let level = term[name.len()..].trim();
+    let wanted = squash(name);
+    let renamed = RENAMED_ENCHANTMENTS
+        .iter()
+        .map(|(id, _)| *id)
+        .chain(["ultimate_bobbin_time"])
+        .find(|id| {
+            squash(id) == wanted
+                || id
+                    .strip_prefix("ultimate_")
+                    .is_some_and(|s| squash(s) == wanted)
+        });
+    match renamed {
+        Some(id) => format!("{} {level}", enchant_name(id))
+            .trim_end()
+            .to_string(),
+        None => term.to_string(),
+    }
+}
+
+/// An item name without star glyphs and the star note, for answers that print the star count.
+pub fn without_stars(name: &str) -> String {
+    let name = match name.split_once(" (stars ") {
+        Some((head, rest)) => format!("{head}{}", rest.split_once(')').map_or("", |r| r.1)),
+        None => name.to_string(),
+    };
+    name.replace(STAR_GLYPHS, "")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// Backpack label with the slot number the game shows (the API counts from 0).
@@ -135,6 +212,11 @@ fn item(slot: &Nbt) -> Option<Item> {
     if id.starts_with("STARRED_") && !name.contains('⚚') {
         name.push_str(" (fragged)");
     }
+    let stars = positive("upgrade_level").max(positive("dungeon_item_level"));
+    // Master stars have their own numbers; other stars past the fifth show as color alone.
+    if stars > GLYPH_STARS && !name.contains(&STAR_GLYPHS[1..]) {
+        name.push_str(&format!(" (stars {stars})"));
+    }
     Some(Item {
         id,
         name,
@@ -145,7 +227,7 @@ fn item(slot: &Nbt) -> Option<Item> {
         upgrades: upgrades(extra),
         pet_type: pet_field("type"),
         held_item: pet_field("heldItem"),
-        stars: positive("upgrade_level").max(positive("dungeon_item_level")),
+        stars,
         enchantments,
         lore,
     })
@@ -266,6 +348,31 @@ mod tests {
 
     fn compound<const N: usize>(entries: [(&str, Nbt); N]) -> Nbt {
         Nbt::Compound(HashMap::from(entries.map(|(k, v)| (k.to_string(), v))))
+    }
+
+    #[test]
+    fn names_enchantments_as_the_game_does() {
+        assert_eq!(enchant_name("ultimate_reiterate"), "Duplex");
+        assert_eq!(enchant_name("ultimate_combo"), "Combo");
+        assert_eq!(enchant_name("ultimate_wise"), "Ultimate Wise");
+        assert_eq!(enchant_name("looting_new"), "Looting");
+        assert_eq!(enchant_name("sharpness"), "Sharpness");
+        assert_eq!(game_term("ultimate reiterate 5"), "Duplex 5");
+        assert_eq!(game_term("reiterate"), "Duplex");
+        assert_eq!(game_term("looting new 6"), "Looting 6");
+        assert_eq!(game_term("protection 5"), "protection 5");
+    }
+
+    #[test]
+    fn strips_star_marks_but_keeps_other_notes() {
+        assert_eq!(
+            without_stars("Hellfire Rod ✪✪✪✪✪ (stars 8)"),
+            "Hellfire Rod"
+        );
+        assert_eq!(
+            without_stars("Hyperion ✪✪✪✪✪➌ (fragged)"),
+            "Hyperion (fragged)"
+        );
     }
 
     #[test]

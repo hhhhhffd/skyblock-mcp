@@ -9,6 +9,7 @@ use crate::{
     App,
     args::{SearchArgs, limit},
     format::{finish, matches, num, paged, squash, title},
+    inventory::enchant_name,
     tools::slang::{self, Market},
 };
 
@@ -47,7 +48,7 @@ fn render(
             id,
             name: names
                 .get(id.as_str())
-                .map_or_else(|| title(id), |n| n.to_string()),
+                .map_or_else(|| product_name(id), |n| n.to_string()),
             data,
         })
         .filter(|p| matches(p.id, query) || matches(&p.name, query))
@@ -72,6 +73,20 @@ fn render(
     let rows: Vec<String> = found.iter().map(row).collect();
     paged(&mut lines, &rows, args.offset, limit(args.limit, 10));
     Some(finish(lines))
+}
+
+/// A name for a product missing from the item list. Enchanted books are sold by enchantment id,
+/// which may differ from the name in game.
+fn product_name(id: &str) -> String {
+    let book = id
+        .strip_prefix("ENCHANTMENT_")
+        .and_then(|rest| rest.rsplit_once('_'));
+    match book {
+        Some((enchantment, level)) => {
+            format!("Enchanted Book {} {level}", enchant_name(enchantment))
+        }
+        None => title(id),
+    }
 }
 
 fn row(product: &Product) -> String {

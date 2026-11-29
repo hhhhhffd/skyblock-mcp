@@ -11,7 +11,7 @@ use crate::{
     args::{AuctionArgs, limit},
     cache::Cache,
     format::{check_length, finish, matches, num, paged, squash, title},
-    inventory::{self, Item},
+    inventory::{self, Item, enchant_name, game_term},
     tools::slang::{self, Market},
 };
 
@@ -146,6 +146,9 @@ fn parse(page: &Value) -> Vec<Listing> {
                 ..Default::default()
             };
             if let Some(item) = item {
+                if item.id.starts_with("STARRED_") && !listing.name.contains('⚚') {
+                    listing.name.push_str(" (fragged)");
+                }
                 listing.stars = item.stars;
                 listing.upgrades = upgrades(&item);
                 listing.id = item.pet_type.unwrap_or(item.id);
@@ -169,7 +172,7 @@ fn upgrades(item: &Item) -> Vec<String> {
         ultimate
             .into_iter()
             .chain(normal)
-            .map(|(id, level)| format!("{} {level}", title(id))),
+            .map(|(id, level)| format!("{} {level}", enchant_name(id))),
     );
     all
 }
@@ -216,7 +219,7 @@ fn named<'a>(listings: &'a [Listing], query: &str, now: u64) -> Vec<&'a Listing>
 }
 
 /// `epic ender dragon` -> `("epic", "ender dragon")`.
-fn split_rarity(query: &str) -> Option<(&'static str, &str)> {
+pub fn split_rarity(query: &str) -> Option<(&'static str, &str)> {
     let query = query.trim();
     // Longest first, so that "very special" is not read as an item called "very ...".
     RARITIES.iter().rev().find_map(|rarity| {
@@ -248,7 +251,7 @@ fn render(listings: &[Listing], args: &AuctionArgs, query: &str, now: u64) -> Op
     if items.is_empty() {
         return None;
     }
-    let wanted: Vec<&str> = args
+    let asked: Vec<&str> = args
         .with
         .as_deref()
         .unwrap_or_default()
@@ -256,14 +259,17 @@ fn render(listings: &[Listing], args: &AuctionArgs, query: &str, now: u64) -> Op
         .map(str::trim)
         .filter(|w| !w.is_empty())
         .collect();
-    let unknown: Vec<&str> = wanted
+    let terms: Vec<String> = asked.iter().map(|w| game_term(w)).collect();
+    let wanted: Vec<&str> = terms.iter().map(String::as_str).collect();
+    let unknown: Vec<&str> = asked
         .iter()
-        .copied()
-        .filter(|w| {
+        .zip(&wanted)
+        .filter(|(_, w)| {
             !items
                 .iter()
                 .any(|l| l.upgrades.iter().any(|u| satisfies(u, w)))
         })
+        .map(|(asked, _)| *asked)
         .collect();
     if !unknown.is_empty() {
         return Some(format!(

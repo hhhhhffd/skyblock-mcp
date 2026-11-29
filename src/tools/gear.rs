@@ -1,6 +1,6 @@
 //! Equipped armor and equipment, weapons in storage and wardrobe loadouts.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use anyhow::{Context, Result, bail};
 use serde_json::Value;
@@ -8,8 +8,8 @@ use serde_json::Value;
 use crate::{
     App,
     args::{SectionArgs, limit},
-    format::{finish, matches, paged, title},
-    inventory::{Item, backpack_label, decode_container},
+    format::{finish, matches, paged},
+    inventory::{Item, backpack_label, decode_container, enchant_name, without_stars},
     profile::Profile,
 };
 
@@ -121,21 +121,44 @@ fn push_filtered(lines: &mut Vec<String>, items: &[Item], query: Option<&str>) {
 }
 
 fn push_items(lines: &mut Vec<String>, items: &[&Item], detailed: bool) {
-    for item in items {
-        if detailed {
-            lines.extend(details(item));
-        } else {
-            lines.push(format!("- {}", describe(item)));
-        }
+    if detailed {
+        lines.extend(items.iter().flat_map(|item| details(item)));
+    } else {
+        let rows = items.iter().map(|item| (describe(item), item.count));
+        lines.extend(counted(rows).into_iter().map(|(row, count)| match count {
+            0 | 1 => format!("- {row}"),
+            _ => format!("- {row} x{count}"),
+        }));
     }
     if items.is_empty() {
         lines.push("- none".into());
     }
 }
 
+/// Joins identical rows, adding up their item counts, in first-seen order.
+fn counted(rows: impl Iterator<Item = (String, u32)>) -> Vec<(String, u32)> {
+    let mut joined: Vec<(String, u32)> = Vec::new();
+    let mut seen: HashMap<String, usize> = HashMap::new();
+    for (row, count) in rows {
+        match seen.get(&row) {
+            Some(&at) => joined[at].1 += count,
+            None => {
+                seen.insert(row.clone(), joined.len());
+                joined.push((row, count));
+            }
+        }
+    }
+    joined
+}
+
 /// Everything applied to an item, to compare it with market listings.
 fn details(item: &Item) -> Vec<String> {
-    let mut head = format!("- {}", name_of(item));
+    let name = if item.stars > 0 {
+        without_stars(name_of(item))
+    } else {
+        name_of(item).to_string()
+    };
+    let mut head = format!("- {name}");
     if !item.rarity.is_empty() {
         head.push_str(&format!(" [{}]", item.rarity));
     }
@@ -150,7 +173,7 @@ fn details(item: &Item) -> Vec<String> {
         let all: Vec<String> = item
             .enchantments
             .iter()
-            .map(|(id, level)| format!("{} {level}", title(id)))
+            .map(|(id, level)| format!("{} {level}", enchant_name(id)))
             .collect();
         lines.push(format!(
             "  enchantments ({}): {}",
@@ -182,12 +205,13 @@ fn short(item: &Item) -> String {
 
 /// `Name [RARITY] | stars N | reforge X | Enchant 7, Enchant 5 (+2)`.
 fn describe(item: &Item) -> String {
-    let mut name = name_of(item);
-    if item.stars > 0 {
-        // The count says the same as the star glyphs, master stars included.
-        name = name.split('✪').next().unwrap_or(name).trim_end();
-    }
-    let mut parts = vec![name.to_string()];
+    // The count says the same as the star glyphs, master stars included.
+    let name = if item.stars > 0 {
+        without_stars(name_of(item))
+    } else {
+        name_of(item).to_string()
+    };
+    let mut parts = vec![name];
     if !item.rarity.is_empty() {
         parts.push(format!("[{}]", item.rarity));
     }
@@ -202,7 +226,7 @@ fn describe(item: &Item) -> String {
             .enchantments
             .iter()
             .take(ENCHANTMENTS_SHOWN)
-            .map(|(id, level)| format!("{} {level}", title(id)))
+            .map(|(id, level)| format!("{} {level}", enchant_name(id)))
             .collect();
         let hidden = item.enchantments.len().saturating_sub(ENCHANTMENTS_SHOWN);
         let more = if hidden > 0 {
@@ -251,19 +275,39 @@ fn storage(member: &Value) -> Result<Option<Vec<(String, Item)>>> {
     Ok(items)
 }
 
-fn push_stored(lines: &mut Vec<String>, found: &[(String, Item)], args: &SectionArgs) {
-    let detailed = args.query().is_some() && found.len() <= DETAILED_MATCHES;
-    let rows: Vec<String> = found
-        .iter()
-        .map(|(location, item)| {
-            if detailed {
-                format!("{}\n  in {location}", details(item).join("\n"))
-            } else {
-                format!("- {} ({location})", describe(item))
-            }
+/// One row per distinct item and place, identical stacks joined.
+fn stored_rows(found: &[(String, Item)], detailed: bool) -> Vec<String> {
+    let rows = found.iter().map(|(location, item)| {
+        let row = if detailed {
+            format!("{}\n  in {location}", details(item).join("\n"))
+        } else {
+            format!("- {} ({location})", describe(item))
+        };
+        (row, item.count)
+    });
+    counted(rows)
+        .into_iter()
+        .map(|(row, count)| match count {
+            0 | 1 => row,
+            _ => format!("{row} x{count}"),
         })
-        .collect();
-    paged(lines, &rows, args.offset, limit(args.limit, 10));
+        .collect()
+}
+
+/// Appends `heading` with the number of rows, then the requested page of them.
+fn push_stored(
+    lines: &mut Vec<String>,
+    found: &[(String, Item)],
+    args: &SectionArgs,
+    heading: impl Fn(usize) -> String,
+) {
+    let detailed = args.query().is_some() && found.len() <= DETAILED_MATCHES;
+    let rows = stored_rows(found, detailed);
+    lines.push(heading(rows.len()));
+    // Nothing stored needs no note about the offset, which may still apply to nothing else.
+    if !rows.is_empty() {
+        paged(lines, &rows, args.offset, limit(args.limit, 10));
+    }
 }
 
 /// Stored items matching `query`, so that an item the player owns but does not wear is found.
@@ -276,8 +320,9 @@ fn stored(member: &Value, args: &SectionArgs, query: &str, lines: &mut Vec<Strin
         .into_iter()
         .filter(|(_, item)| matches_item(item, Some(query)))
         .collect();
-    lines.push(format!("Stored (not worn): {} match(es)", found.len()));
-    push_stored(lines, &found, args);
+    push_stored(lines, &found, args, |n| {
+        format!("Stored (not worn): {n} match(es)")
+    });
     Ok(())
 }
 
@@ -303,8 +348,7 @@ fn weapons(
         .collect();
     found.sort_by_key(|(_, item)| std::cmp::Reverse(rarity_rank(&item.rarity)));
 
-    lines.push(format!("{} weapon(s) in storage", found.len()));
-    push_stored(lines, &found, args);
+    push_stored(lines, &found, args, |n| format!("{n} weapon(s) in storage"));
     Ok(())
 }
 
