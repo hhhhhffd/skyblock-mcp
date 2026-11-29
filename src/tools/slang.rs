@@ -169,6 +169,18 @@ pub async fn search(
     {
         return Ok(read_as(query, &name, &out));
     }
+    // A concept naming several things ("eman" is a Voidgloom or an Enderman) searches for each of
+    // them, after the words as written.
+    let alternatives = glossary.alternatives(query);
+    if alternatives.len() > 1 {
+        let filter = std::iter::once(query.trim())
+            .chain(alternatives.iter().copied())
+            .collect::<Vec<_>>()
+            .join("|");
+        if let Some(out) = find(&filter) {
+            return Ok(read_as(query, &alternatives.join(" or "), &out));
+        }
+    }
     if let Some(out) = find(query) {
         return Ok(out);
     }

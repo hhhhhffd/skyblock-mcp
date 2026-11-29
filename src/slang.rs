@@ -78,6 +78,20 @@ impl Glossary {
     /// `query` with every slang item name spelled out, or `None` when it holds none.
     /// Real item names of several words stay as written ("Overflux Capacitor"), and words around a
     /// term that already belong to its meaning are not repeated ("shortbow juju").
+    /// The things a concept term names, split at " or ": "eman : Voidgloom Seraph slayer or
+    /// Enderman". Empty for terms that are not concepts with several meanings.
+    pub fn alternatives(&self, term: &str) -> Vec<&str> {
+        match self.find(term) {
+            Some(entry) if !entry.item => entry
+                .meaning
+                .split(" or ")
+                .map(str::trim)
+                .filter(|meaning| !meaning.is_empty())
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
     pub fn expand(&self, query: &str) -> Option<String> {
         let normalized = normalize(query);
         let words: Vec<&str> = normalized.split(' ').filter(|w| !w.is_empty()).collect();
