@@ -10,7 +10,7 @@ use crate::{
     args::{SectionArgs, limit},
     format::{finish, matches, paged, title},
     profile::Profile,
-    tools::item::names,
+    tools::{auctions::split_rarity, item::names},
 };
 
 /// Lowest first, as Hypixel orders pet rarities.
@@ -69,7 +69,7 @@ fn render(
     let mut rows: Vec<PetRow> = pets
         .iter()
         .map(|pet| row(pet, constants, item_names))
-        .filter(|row| query.is_none_or(|q| matches(&row.name, q)))
+        .filter(|row| query.is_none_or(|q| wanted(row, q)))
         .collect();
     // Active pet first, then rarity, then level, then name.
     rows.sort_by_key(|row| {
@@ -91,6 +91,16 @@ fn render(
         limit(args.limit, LIST_LIMIT),
     );
     Ok(finish(lines))
+}
+
+/// Whether the pet is what `query` names; a rarity in front ("epic ender dragon") filters it.
+fn wanted(row: &PetRow, query: &str) -> bool {
+    query.split('|').any(|one| {
+        matches(&row.name, one)
+            || split_rarity(one).is_some_and(|(rarity, name)| {
+                row.rarity.eq_ignore_ascii_case(rarity) && matches(&row.name, name)
+            })
+    })
 }
 
 fn row(pet: &Value, constants: &Value, item_names: &HashMap<&str, String>) -> PetRow {
@@ -216,6 +226,18 @@ mod tests {
         assert_eq!(level("GOLDEN_DRAGON", "COMMON", 100.0, &c), Some((5, 6)));
         assert_eq!(level("GOLDEN_DRAGON", "COMMON", 1000.0, &c), Some((6, 6)));
         assert_eq!(level("GUARDIAN", "NOPE", 1.0, &c), None);
+    }
+
+    #[test]
+    fn filters_by_rarity_and_name() {
+        let member = json!({"pets_data": {"pets": [
+            {"type": "ENDER_DRAGON", "tier": "EPIC", "exp": 0.0},
+            {"type": "ENDER_DRAGON", "tier": "LEGENDARY", "exp": 0.0}
+        ]}});
+        let mut args = args();
+        args.query = Some("epic edrag|epic Ender Dragon".into());
+        let out = render("Peach", &member, &constants(), &HashMap::new(), &args).unwrap();
+        assert!(out.contains("1 pet(s) match\nEnder Dragon EPIC"), "{out}");
     }
 
     #[test]
