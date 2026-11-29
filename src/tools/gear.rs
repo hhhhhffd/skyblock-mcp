@@ -234,9 +234,11 @@ fn worn_detail(lines: &mut Vec<String>, heading: &str, items: Option<&[Placed]>)
     lines.push(format!("  {}", total_text(&refs)));
 }
 
-/// Stored items: every place of the storage, the saved armor and equipment sets.
-fn storage(member: &Value) -> Result<Option<Vec<Placed>>> {
+/// Every container of the storage, with its place: the inventory, the ender chest, the vault, the
+/// bags and the backpacks.
+fn containers(member: &Value) -> Vec<(String, &Value)> {
     let inventory = &member["inventory"];
+    let bags = &inventory["bag_contents"];
     let mut sources = vec![
         ("inventory".to_string(), &inventory["inv_contents"]),
         (
@@ -247,10 +249,10 @@ fn storage(member: &Value) -> Result<Option<Vec<Placed>>> {
             "personal vault".to_string(),
             &inventory["personal_vault_contents"],
         ),
-        (
-            "accessory bag".to_string(),
-            &inventory["bag_contents"]["talisman_bag"],
-        ),
+        ("accessory bag".to_string(), &bags["talisman_bag"]),
+        ("potion bag".to_string(), &bags["potion_bag"]),
+        ("quiver".to_string(), &bags["quiver"]),
+        ("fishing bag".to_string(), &bags["fishing_bag"]),
     ];
     if let Some(backpacks) = inventory["backpack_contents"].as_object() {
         let mut keys: Vec<&String> = backpacks.keys().collect();
@@ -259,8 +261,14 @@ fn storage(member: &Value) -> Result<Option<Vec<Placed>>> {
             sources.push((backpack_label(key), &backpacks[key]));
         }
     }
+    sources
+}
+
+/// Stored items: every container of the storage, bags included, so that their `#ref`s resolve.
+/// Weapons are picked by their lore, so fishing items stay out of the weapon list.
+fn storage(member: &Value) -> Result<Option<Vec<Placed>>> {
     let mut items: Option<Vec<Placed>> = None;
-    for (place, container) in sources {
+    for (place, container) in containers(member) {
         if let Some(found) = in_container(&place, container)? {
             items.get_or_insert_with(Vec::new).extend(found);
         }
@@ -1157,6 +1165,22 @@ mod tests {
         found.sort_by_key(|item| std::cmp::Reverse(rarity_rank(&item.rarity)));
         let rarities: Vec<&str> = found.iter().map(|i| i.rarity.as_str()).collect();
         assert_eq!(rarities, ["MYTHIC", "LEGENDARY", "EPIC"]);
+    }
+
+    #[test]
+    fn bags_are_storage_but_their_fishing_items_are_no_weapons() {
+        let member = json!({"inventory": {"bag_contents": {"fishing_bag": {}}}});
+        let places: Vec<String> = containers(&member).into_iter().map(|(p, _)| p).collect();
+        for bag in ["potion bag", "quiver", "fishing bag"] {
+            assert!(places.iter().any(|place| place == bag), "{places:?}");
+        }
+        let bait = Item {
+            uuid: Some("aa-baba24cd".into()),
+            lore: vec!["Bait".into(), "FISHING BAIT".into()],
+            ..Default::default()
+        };
+        assert!(matches_item(&bait, "#baba24cd"));
+        assert!(!is_weapon(&bait));
     }
 
     #[test]
