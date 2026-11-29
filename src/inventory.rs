@@ -49,6 +49,16 @@ pub struct Item {
     pub held_item: Option<String>,
     /// Lore lines without color codes.
     pub lore: Vec<String>,
+    /// Unique id of this exact item; most stackable items have none.
+    pub uuid: Option<String>,
+    /// Dungeon drop quality, 0 to 50 (`baseStatBoostPercentage`).
+    pub quality: Option<u32>,
+    /// Dungeon floor tier the item dropped from (`item_tier`), see `floor_name`.
+    pub floor_tier: Option<u32>,
+    /// Potato books applied: up to 10 hot and 5 fuming.
+    pub potato_books: u32,
+    /// Slot in its container, from 0, empty slots counted.
+    pub slot: usize,
 }
 
 /// Enchantments the game calls something else than their id says, as item lore shows them.
@@ -140,6 +150,46 @@ pub fn without_stars(name: &str) -> String {
         .join(" ")
 }
 
+/// Last characters of an item uuid, enough to tell one player's items apart.
+const REF_LENGTH: usize = 8;
+
+impl Item {
+    /// Short handle of this exact item, written `#1a2b3c4d`.
+    pub fn short_ref(&self) -> Option<&str> {
+        let uuid = self.uuid.as_deref()?;
+        uuid.get(uuid.len().checked_sub(REF_LENGTH)?..)
+    }
+}
+
+/// The floors a dungeon `item_tier` stands for. Tiers 4 to 7 are shared by both modes.
+pub fn floor_name(tier: u32) -> String {
+    match tier {
+        0 => "Entrance".to_string(),
+        1..=3 => format!("F{tier}"),
+        4..=7 => format!("F{tier}/M{}", tier - 3),
+        8..=10 => format!("M{}", tier - 3),
+        _ => format!("tier {tier}"),
+    }
+}
+
+/// The `item_tier` of a floor written `F7`, `M7` or `E`.
+pub fn floor_tier(floor: &str) -> Option<u32> {
+    let floor = floor.trim().to_ascii_uppercase();
+    if floor == "E" || floor == "ENTRANCE" {
+        return Some(0);
+    }
+    let number: u32 = floor
+        .get(1..)?
+        .parse()
+        .ok()
+        .filter(|n| (1..=7).contains(n))?;
+    match floor.get(..1)? {
+        "F" => Some(number),
+        "M" => Some(number + 3),
+        _ => None,
+    }
+}
+
 /// Backpack label with the slot number the game shows (the API counts from 0).
 pub fn backpack_label(key: &str) -> String {
     match key.parse::<u32>() {
@@ -159,7 +209,11 @@ pub fn decode(data: &str) -> Result<Vec<Item>> {
     let Some(Nbt::List(slots)) = child(&root, "i") else {
         anyhow::bail!("item data has no item list");
     };
-    Ok(slots.iter().filter_map(item).collect())
+    Ok(slots
+        .iter()
+        .enumerate()
+        .filter_map(|(slot, tag)| item(tag).map(|item| Item { slot, ..item }))
+        .collect())
 }
 
 /// Decodes a toolkit slot: the item's attributes alone, without name, lore or item list.
@@ -242,6 +296,11 @@ fn item(slot: &Nbt) -> Option<Item> {
         stars,
         enchantments,
         lore,
+        uuid: attr("uuid").and_then(text),
+        quality: attr("baseStatBoostPercentage").map(|_| positive("baseStatBoostPercentage")),
+        floor_tier: attr("item_tier").map(|_| positive("item_tier")),
+        potato_books: positive("hot_potato_count"),
+        slot: 0,
     })
 }
 
@@ -391,6 +450,18 @@ mod tests {
     }
 
     #[test]
+    fn maps_dungeon_floors_to_item_tiers() {
+        assert_eq!(floor_tier("m7"), Some(10));
+        assert_eq!(floor_tier("F7"), Some(7));
+        assert_eq!(floor_tier("M1"), Some(4));
+        assert_eq!(floor_tier("E"), Some(0));
+        assert_eq!(floor_tier("M8"), None);
+        assert_eq!(floor_tier("é"), None);
+        assert_eq!(floor_name(10), "M7");
+        assert_eq!(floor_name(7), "F7/M4");
+    }
+
+    #[test]
     fn decodes_items_and_skips_empty_slots() {
         let sword = compound([
             ("Count", Nbt::Byte(1)),
@@ -433,5 +504,6 @@ mod tests {
         assert_eq!(item.stars, 5);
         assert_eq!(item.reforge.as_deref(), Some("Heroic"));
         assert_eq!(item.enchantments, [("sharpness".to_string(), 7)]);
+        assert_eq!(item.slot, 1);
     }
 }
