@@ -8,7 +8,7 @@ use serde_json::Value;
 use crate::{
     App,
     args::{ListArgs, limit},
-    format::{finish, matches, paged, title},
+    format::{finish, matches, paged, title, trim},
     profile::Profile,
     tools::{auctions::split_rarity, item::names},
 };
@@ -39,6 +39,7 @@ pub async fn run(app: &App, args: &ListArgs) -> Result<String> {
 }
 
 struct PetRow {
+    pet_type: String,
     name: String,
     /// Rarity shown in game, including a Tier Boost.
     rarity: String,
@@ -122,6 +123,7 @@ fn row(pet: &Value, constants: &Value, item_names: &HashMap<&str, String>) -> Pe
         .as_str()
         .map_or_else(|| title(pet_type), str::to_string);
     PetRow {
+        pet_type: pet_type.to_string(),
         name,
         rarity,
         rank,
@@ -184,6 +186,10 @@ fn level(pet_type: &str, rarity: &str, exp: f64, constants: &Value) -> Option<(u
 
 fn line(row: &PetRow) -> String {
     let marker = if row.active { "* " } else { "" };
+    format!("{marker}{}", body(row))
+}
+
+fn body(row: &PetRow) -> String {
     let level = match row.level {
         Some((level, max)) if level == max => format!("lv {level} (max)"),
         Some((level, _)) => format!("lv {level}"),
@@ -191,9 +197,67 @@ fn line(row: &PetRow) -> String {
     };
     let held = row.held.as_deref().unwrap_or("-");
     format!(
-        "{marker}{} {} {level}, held {held}, candy {}",
+        "{} {} {level}, held {held}, candy {}",
         row.name, row.rarity, row.candy
     )
+}
+
+/// The active pet for the gear overview: its line, then the stats it gives at its level from
+/// NEU's `petnums.json`. Held item bonuses are not included.
+pub fn active_pet(
+    member: &Value,
+    constants: &Value,
+    nums: &Value,
+    item_names: &HashMap<&str, String>,
+) -> Vec<String> {
+    let active = member["pets_data"]["pets"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|pet| pet["active"].as_bool() == Some(true));
+    let Some(pet) = active else {
+        return vec!["Active pet: none".into()];
+    };
+    let row = row(pet, constants, item_names);
+    let mut lines = vec![format!("Active pet: {}", body(&row))];
+    match row.level {
+        Some((level, _)) => {
+            let stats = stats_at(nums, &row.pet_type, &row.rarity, level);
+            if stats.is_empty() {
+                lines.push("  stats: not in NEU's pet data".into());
+            } else {
+                let shown: Vec<String> = stats
+                    .iter()
+                    .map(|(stat, value)| format!("{} {}", title(stat), trim(*value, 2)))
+                    .collect();
+                lines.push(format!(
+                    "  stats at lv {level}, held item bonuses not included: {}",
+                    shown.join(", ")
+                ));
+            }
+        }
+        None => lines.push("  stats: level unknown".into()),
+    }
+    lines
+}
+
+/// Stats a pet gives at `level`: NEU's values at level 1 and 100, interpolated linearly. Levels
+/// above 100 keep the level 100 values.
+pub fn stats_at(nums: &Value, pet_type: &str, rarity: &str, level: usize) -> Vec<(String, f64)> {
+    let entry = &nums[pet_type][rarity];
+    let Some(top) = entry["100"]["statNums"].as_object() else {
+        return Vec::new();
+    };
+    let bottom = &entry["1"]["statNums"];
+    let fraction = (level.clamp(1, 100) - 1) as f64 / 99.0;
+    top.iter()
+        .filter_map(|(stat, high)| {
+            let high = high.as_f64()?;
+            // A stat NEU lists only at level 100 starts from nothing.
+            let low = bottom[stat.as_str()].as_f64().unwrap_or(0.0);
+            Some((stat.clone(), low + (high - low) * fraction))
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -244,6 +308,44 @@ mod tests {
         args.query = Some("epic edrag|epic Ender Dragon".into());
         let out = render("Peach", &member, &constants(), &HashMap::new(), &args).unwrap();
         assert!(out.contains("1 pet(s) match\nEnder Dragon EPIC"), "{out}");
+    }
+
+    #[test]
+    fn interpolates_stats_and_keeps_level_100_above_it() {
+        let nums = json!({"GUARDIAN": {"COMMON": {
+            "1": {"statNums": {"STRENGTH": 10.0}},
+            "100": {"statNums": {"STRENGTH": 20.0, "CRIT_DAMAGE": 4.0}}
+        }}});
+        let at = |level| stats_at(&nums, "GUARDIAN", "COMMON", level);
+        assert_eq!(
+            at(1),
+            [
+                ("CRIT_DAMAGE".to_string(), 0.0),
+                ("STRENGTH".to_string(), 10.0)
+            ]
+        );
+        assert_eq!(at(100)[1].1, 20.0);
+        assert_eq!(at(150)[1].1, 20.0);
+        assert!(stats_at(&nums, "GUARDIAN", "EPIC", 5).is_empty());
+    }
+
+    #[test]
+    fn shows_the_active_pet_with_its_stats() {
+        let member = json!({"pets_data": {"pets": [
+            {"type": "GUARDIAN", "tier": "COMMON", "exp": 35.0, "active": true, "candyUsed": 0}
+        ]}});
+        let nums = json!({"GUARDIAN": {"COMMON": {
+            "1": {"statNums": {"STRENGTH": 10.0}},
+            "100": {"statNums": {"STRENGTH": 20.0}}
+        }}});
+        let lines = active_pet(&member, &constants(), &nums, &HashMap::new());
+        assert_eq!(
+            lines,
+            [
+                "Active pet: Guardian COMMON lv 3, held -, candy 0",
+                "  stats at lv 3, held item bonuses not included: Strength 10.2"
+            ]
+        );
     }
 
     #[test]

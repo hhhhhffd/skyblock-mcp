@@ -2,7 +2,7 @@
 Profile (take `player`, `profile`, `force`):
 - overview: summary and profile list. Start here.
 - skills [section: mining|farming|fishing]
-- gear [section: armor|equipment|weapons|wardrobe]
+- gear [section: armor|equipment|weapons|wardrobe; or query, quality, floor; query #ref for one item]
 - accessories [section: owned|missing|duplicates]
 - pets
 - inventory [section: inventory|enderchest|backpacks|vault|sacks|potions|fishing|quiver|worn|wardrobe|accessories|other]

@@ -12,8 +12,8 @@ use rmcp::{
 use crate::{
     App,
     args::{
-        AuctionArgs, ForumSearchArgs, ForumThreadArgs, GuideArgs, ListArgs, PlayerArgs, SearchArgs,
-        SectionArgs, SlangArgs, WikiPageArgs, WikiSearchArgs,
+        AuctionArgs, ForumSearchArgs, ForumThreadArgs, GearArgs, GuideArgs, ListArgs, PlayerArgs,
+        SearchArgs, SectionArgs, SlangArgs, WikiPageArgs, WikiSearchArgs,
     },
     format, tools,
 };
@@ -72,10 +72,10 @@ impl SkyblockServer {
     }
 
     #[tool(
-        description = "Equipped gear. section: armor, equipment, weapons, wardrobe (limit and offset only for the last two). query filters by item name and, without section, also searches inventory, ender chest and backpacks; when it matches up to 3 items, every enchantment, gemstone and upgrade is shown (use that to price an item).",
+        description = "Gear. Without arguments: active pet, worn armor and equipment in full with stat totals, weapons in storage, other armor. Every row shows stars, books, recomb and dungeon quality, and ends with #ref when the item has one. section: armor, equipment, weapons, wardrobe (limit and offset for the last two and with a filter). query filters by name, or #ref for one exact item (every stat, upgrade and place shown). quality (minimum 0-50) and floor (F1-F7, M1-M7, E; F4 and M1 share a tier) list matching items from worn gear, storage, vault, accessory bag and saved sets, with place and slot.",
         annotations(read_only_hint = true)
     )]
-    async fn gear(&self, Parameters(args): Parameters<SectionArgs>) -> CallToolResult {
+    async fn gear(&self, Parameters(args): Parameters<GearArgs>) -> CallToolResult {
         section_tool!(self, args, tools::gear::run)
     }
 
@@ -96,7 +96,7 @@ impl SkyblockServer {
     }
 
     #[tool(
-        description = "Stored items grouped by name. section: inventory, enderchest, backpacks (or one as \"backpack 3\"), vault, sacks, potions, fishing, quiver, worn, wardrobe, accessories, other (includes toolkits); omit to search all with query. Without section and query: a summary that takes no limit or offset.",
+        description = "Stored items grouped by name. section: inventory, enderchest, backpacks (or one as \"backpack 3\"), vault, sacks, potions, fishing, quiver, worn, wardrobe, accessories, other (includes toolkits); omit to search all with query (single items then show #ref, usable as gear query). Without section and query: a summary that takes no limit or offset.",
         annotations(read_only_hint = true)
     )]
     async fn inventory(&self, Parameters(args): Parameters<SectionArgs>) -> CallToolResult {
@@ -259,6 +259,10 @@ async fn prepare_query(app: &App, args: &mut Option<String>) -> anyhow::Result<O
         anyhow::bail!("query needs at least one letter or digit");
     }
     format::check_length("query", &query)?;
+    // A #ref names one item exactly: slang must not rewrite it.
+    if query.starts_with('#') {
+        return Ok(None);
+    }
     let glossary = tools::slang::glossary(app, &query).await?;
     Ok(glossary.filter(&query).map(|filter| {
         *args = Some(filter.clone());
