@@ -81,7 +81,15 @@ fn render(
     });
 
     let found = if query.is_some() { " match" } else { "" };
-    let mut lines = vec![header.to_string(), format!("{} pet(s){found}", rows.len())];
+    let marked = if rows.iter().any(|row| row.active) {
+        ", * = active pet"
+    } else {
+        ""
+    };
+    let mut lines = vec![
+        header.to_string(),
+        format!("{} pet(s){found}{marked}", rows.len()),
+    ];
     let rows: Vec<String> = rows.iter().map(line).collect();
     paged(
         &mut lines,
@@ -248,7 +256,7 @@ mod tests {
         let out = render("Peach", &member, &constants(), &HashMap::new(), &args()).unwrap();
         assert_eq!(
             out,
-            "Peach\n2 pet(s)\n\
+            "Peach\n2 pet(s), * = active pet\n\
              * Guardian UNCOMMON lv 2, held Tier Boost, candy 2\n\
              T-Rex COMMON lv 1, held -, candy 0"
         );
