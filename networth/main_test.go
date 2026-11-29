@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	skycrypttypes "github.com/SkyCryptWebsite/SkyCrypt-Types"
 )
 
 func TestParseRequest(t *testing.T) {
@@ -46,6 +48,30 @@ func TestHandlerRejectsInvalidBodyBeforeFetching(t *testing.T) {
 	networthHandler(recorder, request)
 	if recorder.Code != http.StatusBadRequest {
 		t.Fatalf("status = %d, want %d", recorder.Code, http.StatusBadRequest)
+	}
+}
+
+func TestLabelMarksFraggedAndHighStars(t *testing.T) {
+	item := func(id string, stars any) *skycrypttypes.Item {
+		return &skycrypttypes.Item{Tag: &skycrypttypes.Tag{ExtraAttributes: &skycrypttypes.ExtraAttributes{
+			Id: id, UpgradeLevel: stars,
+		}}}
+	}
+	cases := []struct {
+		name string
+		item *skycrypttypes.Item
+		want string
+	}{
+		{"Bonzo's Staff", item("STARRED_BONZO_STAFF", nil), "Bonzo's Staff (fragged)"},
+		{"Hellfire Rod ✪✪✪✪✪", item("HELLFIRE_ROD", int32(8)), "Hellfire Rod ✪✪✪✪✪ (stars 8)"},
+		{"Hyperion ✪✪✪✪✪➌", item("HYPERION", int32(8)), "Hyperion ✪✪✪✪✪➌"},
+		{"Hyperion ✪✪✪✪✪", item("HYPERION", int32(5)), "Hyperion ✪✪✪✪✪"},
+		{"Wheat", nil, "Wheat"},
+	}
+	for _, c := range cases {
+		if got := label(c.name, c.item); got != c.want {
+			t.Errorf("label(%q) = %q, want %q", c.name, got, c.want)
+		}
 	}
 }
 

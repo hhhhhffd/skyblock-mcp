@@ -13,6 +13,8 @@ import (
 	"os"
 	"runtime/debug"
 	"sort"
+	"strconv"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -29,6 +31,9 @@ const (
 	// How long a request waits for fresh prices before using the copy in hand. The caller gives
 	// up after 30 seconds, while a failing source takes the library up to a minute.
 	refreshWait = 10 * time.Second
+	// Stars the name can show as glyphs, and the numbers of master stars.
+	glyphStars  = 5
+	masterStars = "➊➋➌➍➎"
 )
 
 type request struct {
@@ -122,7 +127,7 @@ func networthHandler(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "networth calculation failed", http.StatusInternalServerError)
 		return
 	}
-	normal, nonCosmetic := calculator.GetNetworthAndNonCosmetic(networth.NetworthOptions{StackItems: true})
+	normal, nonCosmetic := calculator.GetNetworthAndNonCosmetic(networth.NetworthOptions{StackItems: true, IncludeItemData: true})
 
 	out := response{
 		Networth:    normal.Networth,
@@ -139,7 +144,7 @@ func networthHandler(w http.ResponseWriter, r *http.Request) {
 		})
 		list := make([]itemOut, 0, len(items))
 		for _, item := range items {
-			list = append(list, itemOut{Name: item.Name, Price: item.Price, Count: item.Count})
+			list = append(list, itemOut{Name: label(item.Name, item.ItemData), Price: item.Price, Count: item.Count})
 		}
 		out.Types[category] = typeOut{Total: total.Total, Items: list}
 	}
@@ -147,6 +152,35 @@ func networthHandler(w http.ResponseWriter, r *http.Request) {
 	if err := json.NewEncoder(w).Encode(out); err != nil {
 		log.Printf("cannot write response: %v", err)
 	}
+}
+
+// label adds to an item name the marks that icons and colors alone carry in game: fragged dungeon
+// items, and stars past the fifth that have no master star number. The server marks them likewise.
+func label(name string, item *skycrypttypes.Item) string {
+	if item == nil || item.Tag == nil || item.Tag.ExtraAttributes == nil {
+		return name
+	}
+	attributes := item.Tag.ExtraAttributes
+	if strings.HasPrefix(attributes.Id, "STARRED_") && !strings.Contains(name, "⚚") {
+		name += " (fragged)"
+	}
+	stars := max(number(attributes.UpgradeLevel), number(attributes.DungeonItemLevel))
+	if stars > glyphStars && !strings.ContainsAny(name, masterStars) {
+		name += fmt.Sprintf(" (stars %d)", stars)
+	}
+	return name
+}
+
+// number reads a star count, which the data holds as any integer type; 0 when absent.
+func number(value any) int {
+	if value == nil {
+		return 0
+	}
+	n, err := strconv.Atoi(fmt.Sprint(value))
+	if err != nil {
+		return 0
+	}
+	return n
 }
 
 // loadReference loads item prices and the Hypixel item list and returns the age of the prices.
