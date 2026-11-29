@@ -55,7 +55,7 @@ pub struct Index {
 impl Index {
     pub fn new() -> Self {
         Self {
-            cache: Cache::new(TTL),
+            cache: Cache::large(TTL),
         }
     }
 }

@@ -52,12 +52,24 @@ pub async fn search(app: &App, args: &ForumSearchArgs) -> Result<String> {
     // Full text search lists posts, so one thread comes back page after page.
     let mut listed = HashSet::new();
     if args.full_text {
+        // Only pages already read: searching again for them would run into the forum's limit.
         for earlier in page.saturating_sub(REPEAT_PAGES).max(1)..page {
-            let document = result_page(app, args, query, earlier).await?;
-            listed.extend(thread_ids(&Html::parse_document(&document)));
+            let key = search_key(args, query, earlier);
+            if let Some(document) = app.forum.searches.peek(&key).await {
+                listed.extend(thread_ids(&Html::parse_document(&document)));
+            }
         }
     }
     render_search(&document, query, page, args.offset, listed)
+}
+
+fn search_key(args: &ForumSearchArgs, query: &str, page: u32) -> String {
+    format!(
+        "{}|{}|{page}|{}",
+        args.full_text,
+        args.newest,
+        query.to_lowercase()
+    )
 }
 
 async fn result_page(
@@ -66,15 +78,11 @@ async fn result_page(
     query: &str,
     page: u32,
 ) -> Result<Arc<String>> {
-    let key = format!(
-        "{}|{}|{page}|{}",
-        args.full_text,
-        args.newest,
-        query.to_lowercase()
-    );
     app.forum
         .searches
-        .get(&key, false, || run_search(app, args, query, page))
+        .get(&search_key(args, query, page), false, || {
+            run_search(app, args, query, page)
+        })
         .await
 }
 
