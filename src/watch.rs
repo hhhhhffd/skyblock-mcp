@@ -321,6 +321,16 @@ impl Watches {
         Ok(())
     }
 
+    /// The cursor to stream from. A cursor at or past the next event id comes from before the state
+    /// was reset, so it replays everything instead of waiting for ids that will not come.
+    pub fn cursor(&self, after: u64) -> u64 {
+        if after >= self.lock().next_event_id {
+            0
+        } else {
+            after
+        }
+    }
+
     /// The oldest retained event with an id above `after`.
     fn event_after(&self, after: u64) -> Option<Event> {
         self.lock().events.iter().find(|e| e.id > after).cloned()
@@ -771,6 +781,7 @@ pub fn webhook(watches: Arc<Watches>, headers: &HeaderMap, replay: Replay) -> Re
         },
         None => replay.after.unwrap_or(0),
     };
+    let after = watches.cursor(after);
     Sse::new(feed(watches, after))
         .keep_alive(KeepAlive::new().interval(KEEP_ALIVE))
         .into_response()
@@ -1188,6 +1199,20 @@ mod tests {
                 .unwrap();
         }
         assert_eq!(hub.event_after(0).unwrap().id, 6);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_cursor_from_before_a_reset_replays_from_the_start() {
+        let dir = scratch_dir("cursor");
+        let hub = Watches::load(dir.clone()).unwrap();
+        let id = hub.add(NOW, event_watch(true)).unwrap();
+        hub.finish(event_watch_with(id, true), &["a".into()], NOW)
+            .unwrap();
+        assert_eq!(hub.cursor(0), 0);
+        assert_eq!(hub.cursor(1), 1);
+        assert_eq!(hub.cursor(2), 0);
+        assert_eq!(hub.cursor(500), 0);
         let _ = fs::remove_dir_all(dir);
     }
 
