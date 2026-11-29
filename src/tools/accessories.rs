@@ -176,7 +176,12 @@ pub async fn run(app: &App, args: &SectionArgs) -> Result<String> {
     .await?;
     let member = profile.member();
     let talisman_bag = decode_container(&member["inventory"]["bag_contents"]["talisman_bag"])?
-        .context("accessory bag is not available (inventory API disabled or never opened)")?;
+        .with_context(|| {
+            format!(
+                "{}: accessory bag is not available (inventory API disabled or never opened)",
+                profile.header()
+            )
+        })?;
     let items = app.hypixel.items(args.force).await?;
     let misc = app.neu.constants("misc.json").await?;
     let item_names = names(&items);

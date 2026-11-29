@@ -15,6 +15,21 @@ use crate::{
 /// Prices older than this are worth mentioning.
 const STALE_PRICES_SECONDS: u64 = 600;
 
+/// Categories read from one container of the member, and where it lies.
+const CONTAINERS: [(&str, &str); 11] = [
+    ("inventory", "/inventory/inv_contents"),
+    ("enderchest", "/inventory/ender_chest_contents"),
+    ("storage", "/inventory/backpack_contents"),
+    ("personal_vault", "/inventory/personal_vault_contents"),
+    ("armor", "/inventory/inv_armor"),
+    ("equipment", "/inventory/equipment_contents"),
+    ("accessories", "/inventory/bag_contents/talisman_bag"),
+    ("fishing_bag", "/inventory/bag_contents/fishing_bag"),
+    ("potion_bag", "/inventory/bag_contents/potion_bag"),
+    ("quiver", "/inventory/bag_contents/quiver"),
+    ("sacks_bag", "/inventory/bag_contents/sacks_bag"),
+];
+
 pub async fn run(app: &App, args: &SectionArgs) -> Result<String> {
     if args.section().is_none() {
         args.reject("the networth summary", &["query", "limit", "offset"])?;
@@ -75,7 +90,10 @@ pub async fn run(app: &App, args: &SectionArgs) -> Result<String> {
             "networth unavailable: the inventory API is disabled and nothing else is visible"
                 .into(),
         ])),
-        None => Ok(render_summary(&header, &result, purse, bank, &notes)),
+        None => {
+            notes.extend(uncounted_note(profile.member()));
+            Ok(render_summary(&header, &result, purse, bank, &notes))
+        }
         Some(section) => {
             let name = match section.as_str() {
                 "backpacks" => "storage",
@@ -90,41 +108,44 @@ pub async fn run(app: &App, args: &SectionArgs) -> Result<String> {
     }
 }
 
+/// Names the containers the summary cannot count, so that their absence is not read as empty.
+/// A hidden inventory has its own note.
+fn uncounted_note(member: &Value) -> Option<String> {
+    if member["inventory"]["inv_contents"].is_null() {
+        return None;
+    }
+    let hidden: Vec<&str> = CONTAINERS
+        .iter()
+        .filter(|(_, path)| member.pointer(path).is_none_or(Value::is_null))
+        .map(|(section, _)| *section)
+        .collect();
+    (!hidden.is_empty()).then(|| {
+        format!(
+            "note: not available, value unknown: {} (inventory API disabled or never opened)",
+            hidden.join(", ")
+        )
+    })
+}
+
 /// Explains an empty or short category, so it is not read as "owns nothing".
 fn section_note(section: &str, member: &Value, result: &Value) -> Option<String> {
-    let inventory = &member["inventory"];
-    let bags = &inventory["bag_contents"];
-    let container = match section {
-        "inventory" => &inventory["inv_contents"],
-        "enderchest" => &inventory["ender_chest_contents"],
-        "storage" => &inventory["backpack_contents"],
-        "personal_vault" => &inventory["personal_vault_contents"],
-        "armor" => &inventory["inv_armor"],
-        "equipment" => &inventory["equipment_contents"],
-        "accessories" => &bags["talisman_bag"],
-        "fishing_bag" => &bags["fishing_bag"],
-        "potion_bag" => &bags["potion_bag"],
-        "quiver" => &bags["quiver"],
-        "sacks_bag" => &bags["sacks_bag"],
-        "pets" => {
-            let Some(pets) = member["pets_data"]["pets"].as_array() else {
-                return Some(
-                    "note: pet data is not available: its value is unknown, not zero".into(),
-                );
-            };
-            let owned = pets.len();
-            let priced: u64 = result["types"]["pets"]["items"]
-                .as_array()?
-                .iter()
-                .map(|item| item["count"].as_u64().unwrap_or(1).max(1))
-                .sum();
-            return (priced < owned as u64).then(|| {
-                format!("note: {priced} of {owned} pets listed, the rest have no known price")
-            });
-        }
-        _ => return None,
-    };
-    container.is_null().then(|| {
+    if section == "pets" {
+        let Some(pets) = member["pets_data"]["pets"].as_array() else {
+            return Some("note: pet data is not available: its value is unknown, not zero".into());
+        };
+        let owned = pets.len();
+        let priced: u64 = result["types"]["pets"]["items"]
+            .as_array()?
+            .iter()
+            .map(|item| item["count"].as_u64().unwrap_or(1).max(1))
+            .sum();
+        return (priced < owned as u64).then(|| {
+            format!("note: {priced} of {owned} pets listed, the rest have no known price")
+        });
+    }
+    let (_, path) = CONTAINERS.iter().find(|(name, _)| *name == section)?;
+    let missing = member.pointer(path).is_none_or(Value::is_null);
+    missing.then(|| {
         format!("note: {section} is not available (inventory API disabled or never opened): its value is unknown, not zero")
     })
 }
@@ -232,11 +253,12 @@ fn render_section(
     } else {
         amount(&category["total"])
     };
+    let merged = merge(&items);
     let mut lines = vec![
         header.to_string(),
-        format!("{section} total {total}, {} matching item(s)", items.len()),
+        format!("{section} total {total}, {} matching item(s)", merged.len()),
     ];
-    let rows: Vec<String> = merge(&items)
+    let rows: Vec<String> = merged
         .iter()
         .enumerate()
         .map(|(rank, row)| {

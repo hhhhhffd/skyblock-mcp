@@ -68,7 +68,7 @@ pub async fn run(app: &App, args: &SectionArgs) -> Result<String> {
     let skills = if no_experience && !matches!(section, Section::All) {
         Vec::new()
     } else {
-        levels(member, &tables)?
+        levels(member, &tables).with_context(|| profile.header())?
     };
 
     let mut lines = vec![profile.header()];

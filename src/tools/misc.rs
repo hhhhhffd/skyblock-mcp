@@ -71,9 +71,12 @@ fn summary(member: &Value) -> Vec<String> {
             .filter_map(|v| v["current"].as_f64())
             .sum::<f64>()
     });
-    let faction = member["nether_island_player_data"]["selected_faction"]
-        .as_str()
-        .map(title);
+    let nether = &member["nether_island_player_data"];
+    let faction = match nether["selected_faction"].as_str() {
+        Some(faction) => title(faction),
+        None if nether.is_object() => "not selected".to_string(),
+        None => "no data".to_string(),
+    };
     let motes = member["currencies"]["motes_purse"].as_f64();
     let visits = member["player_stats"]["rift"]["visits"].as_f64();
     let milestone = member["bestiary"]["milestone"]["last_claimed_milestone"].as_f64();
@@ -83,7 +86,7 @@ fn summary(member: &Value) -> Vec<String> {
             format!("essence: {} total", num(e))
         }),
         format!("kills: {}, deaths {}", figure(kills), figure(deaths)),
-        format!("crimson: faction {}", faction.as_deref().unwrap_or("-")),
+        format!("crimson: faction {faction}"),
         format!("rift: motes {}, visits {}", figure(motes), figure(visits)),
         format!("bestiary: last milestone {}", figure(milestone)),
         format!("sections: {}", SECTIONS.join(", ")),

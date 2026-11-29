@@ -50,18 +50,19 @@ pub async fn run(app: &App, args: &PlayerArgs) -> Result<String> {
         .as_f64()
         .map_or_else(|| "no data".to_string(), num);
 
+    let selected_power = match power["selected_power"].as_str() {
+        Some(selected) => title(selected),
+        None if power.is_object() => "none".to_string(),
+        None => "no data".to_string(),
+    };
+
     let lines = vec![
         profile.header(),
         skyblock_level(member),
         format!("Purse {purse}, {bank}"),
         fairy_souls(member),
         format!("Skill average {average}"),
-        format!(
-            "Highest magical power {magical_power}, selected power {}",
-            power["selected_power"]
-                .as_str()
-                .map_or("none".to_string(), title)
-        ),
+        format!("Highest magical power {magical_power}, selected power {selected_power}"),
         format!("Profiles: {}", profile.all_names().join(", ")),
         format!("First join {first_join}"),
     ];
