@@ -61,7 +61,7 @@ pub async fn run(app: &App, args: &SectionArgs) -> Result<String> {
         .filter(|&age| age > STALE_PRICES_SECONDS)
     {
         notes.push(format!(
-            "note: prices are {} minutes old, refreshing them failed",
+            "note: prices are {} minutes old, they could not be refreshed in time",
             age / 60
         ));
     }

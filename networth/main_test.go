@@ -1,10 +1,12 @@
 package main
 
 import (
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestParseRequest(t *testing.T) {
@@ -44,5 +46,20 @@ func TestHandlerRejectsInvalidBodyBeforeFetching(t *testing.T) {
 	networthHandler(recorder, request)
 	if recorder.Code != http.StatusBadRequest {
 		t.Fatalf("status = %d, want %d", recorder.Code, http.StatusBadRequest)
+	}
+}
+
+func TestWithinGivesUpOnSlowOrFailedFetches(t *testing.T) {
+	if value, ok := within(time.Second, func() (int, error) { return 7, nil }); !ok || value != 7 {
+		t.Fatalf("fast fetch: %d, %v", value, ok)
+	}
+	if _, ok := within(time.Second, func() (int, error) { return 0, errors.New("down") }); ok {
+		t.Fatal("failed fetch reported as fresh")
+	}
+	release := make(chan struct{})
+	defer close(release)
+	slow := func() (int, error) { <-release; return 1, nil }
+	if _, ok := within(time.Millisecond, slow); ok {
+		t.Fatal("slow fetch reported as fresh")
 	}
 }

@@ -57,7 +57,7 @@ pub async fn search(app: &App, args: &ForumSearchArgs) -> Result<String> {
         .searches
         .get(&key, false, || run_search(app, args, query, page))
         .await?;
-    Ok(render_search(&document, query, page, args.offset))
+    render_search(&document, query, page, args.offset)
 }
 
 /// Submits the forum search form as a guest and returns the result page.
@@ -93,21 +93,37 @@ async fn run_search(app: &App, args: &ForumSearchArgs, query: &str, page: u32) -
             .form(&form),
     )
     .await?;
-    if page == 1 {
-        return body(results).await;
+    let document = if page == 1 {
+        body(results).await?
+    } else {
+        let mut url = results.url().clone();
+        url.query_pairs_mut().append_pair("page", &page.to_string());
+        body(send(app.http.get(url)).await?).await?
+    };
+    // An error here keeps the refusal out of the cache, where it would read as "no results".
+    if document.contains("You must wait at least") {
+        bail!("the forum is limiting searches, try again in a minute");
     }
-    let mut url = results.url().clone();
-    url.query_pairs_mut().append_pair("page", &page.to_string());
-    body(send(app.http.get(url)).await?).await
+    Ok(document)
 }
 
 pub async fn thread(app: &App, args: &ForumThreadArgs) -> Result<String> {
     let id = thread_id(&args.thread)?;
+    // A link to one post opens the page it is on, unless a page is asked for.
+    let post = post_id(&args.thread).filter(|_| args.page.is_none());
     let page = page_number(args.page)?;
+    let key = match post {
+        Some(post) => format!("{id}|post {post}"),
+        None => format!("{id}|{page}"),
+    };
     let document = app
         .forum
         .threads
-        .get(&format!("{id}|{page}"), false, || async move {
+        .get(&key, false, || async move {
+            if let Some(post) = post {
+                let url = format!("{SITE}/threads/{id}/post-{post}");
+                return body(send(app.http.get(url)).await?).await;
+            }
             // The id alone redirects to the canonical address; the page suffix needs that one.
             let first = send(app.http.get(format!("{SITE}/threads/{id}/"))).await?;
             if page == 1 {
@@ -117,7 +133,8 @@ pub async fn thread(app: &App, args: &ForumThreadArgs) -> Result<String> {
             body(send(app.http.get(url)).await?).await
         })
         .await?;
-    render_thread(&document, id, page, args.offset)
+    let asked = post.is_none().then_some(page);
+    render_thread(&document, id, asked, post, args.offset)
 }
 
 async fn send(request: reqwest::RequestBuilder) -> Result<reqwest::Response> {
@@ -167,15 +184,34 @@ fn csrf_token(document: &str) -> Result<String> {
 /// Accepts `123`, `title.123` or a thread link; only the number is used to build the address.
 fn thread_id(input: &str) -> Result<u64> {
     let input = input.trim();
-    let segment = match input.split_once("threads/") {
-        Some((_, rest)) => rest.split(['/', '?', '#']).next().unwrap_or_default(),
-        None => input.trim_end_matches('/'),
-    };
+    let rest = input.split_once("threads/").map_or(input, |(_, rest)| rest);
+    let segment = rest.split(['/', '?', '#']).next().unwrap_or_default();
     segment
         .rsplit('.')
         .next()
         .and_then(|digits| digits.parse().ok())
         .with_context(|| format!("'{input}' is not a thread id or link"))
+}
+
+/// The post a link such as `.../post-42` points to.
+fn post_id(input: &str) -> Option<u64> {
+    let (_, rest) = input.split_once("post-")?;
+    let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+    digits.parse().ok()
+}
+
+/// The number of the page shown and of the last page. The site answers a page past the end with
+/// another one, so the request says nothing about what came back.
+fn page_numbers(document: &Html) -> (u32, u32) {
+    let number = |css: &str| {
+        document
+            .select(&selector(css))
+            .filter_map(|a| text_of(a).parse::<u32>().ok())
+            .max()
+    };
+    let current = number(".pageNav-main li.pageNav-page--current a").unwrap_or(1);
+    let last = number(".pageNav-main li.pageNav-page a").unwrap_or(1);
+    (current, last.max(current))
 }
 
 fn selector(css: &str) -> Selector {
@@ -201,8 +237,12 @@ fn date_of(element: ElementRef) -> String {
         .to_string()
 }
 
-fn render_search(document: &str, query: &str, page: u32, offset: usize) -> String {
+fn render_search(document: &str, query: &str, page: u32, offset: usize) -> Result<String> {
     let document = Html::parse_document(document);
+    let (current, last) = page_numbers(&document);
+    if current != page {
+        bail!("there is no page {page} of these results, the last is {last}");
+    }
     let (title, snippet) = (
         selector(".contentRow-title a"),
         selector(".contentRow-snippet"),
@@ -211,7 +251,13 @@ fn render_search(document: &str, query: &str, page: u32, offset: usize) -> Strin
         .select(&selector("li.block-row"))
         .filter_map(|row| {
             let link = row.select(&title).next()?;
-            let id = thread_id(link.value().attr("href")?).ok()?;
+            let href = link.value().attr("href")?;
+            let id = thread_id(href).ok()?;
+            // Full text search finds single posts: give the link that opens the right page.
+            let id = match post_id(href) {
+                Some(post) => format!("{id}/post-{post}"),
+                None => id.to_string(),
+            };
             let snippet: String = row
                 .select(&snippet)
                 .next()
@@ -228,9 +274,9 @@ fn render_search(document: &str, query: &str, page: u32, offset: usize) -> Strin
         })
         .collect();
     if rows.is_empty() {
-        return format!(
+        return Ok(format!(
             "no forum results for '{query}' on page {page} (try fewer words or full_text=true)"
-        );
+        ));
     }
     let mut lines = vec![format!(
         "forum results for '{query}', page {page}. Read one with forum_thread(thread=id)"
@@ -243,10 +289,17 @@ fn render_search(document: &str, query: &str, page: u32, offset: usize) -> Strin
     {
         lines.push(format!("more results: page={}", page + 1));
     }
-    finish(lines)
+    Ok(finish(lines))
 }
 
-fn render_thread(document: &str, id: u64, page: u32, offset: usize) -> Result<String> {
+/// `asked` is the page requested by number, `post` the post to start at.
+fn render_thread(
+    document: &str,
+    id: u64,
+    asked: Option<u32>,
+    post: Option<u64>,
+    offset: usize,
+) -> Result<String> {
     let document = Html::parse_document(document);
     let title = document
         .select(&selector("h1.p-title-value"))
@@ -257,9 +310,20 @@ fn render_thread(document: &str, id: u64, page: u32, offset: usize) -> Result<St
         selector(".message-body .bbWrapper"),
         selector("blockquote.bbCodeBlock--quote"),
     );
+    let (current, pages) = page_numbers(&document);
+    if let Some(asked) = asked
+        && asked != current
+    {
+        bail!("this thread has no page {asked}, the last is {pages}");
+    }
+    let wanted = post.map(|p| format!("post-{p}"));
+    let mut start = 0;
     let mut rows = Vec::new();
-    for post in document.select(&selector("article.message--post")) {
-        let Some(content) = post.select(&content).next() else {
+    for article in document.select(&selector("article.message--post")) {
+        if wanted.is_some() && article.value().attr("data-content") == wanted.as_deref() {
+            start = rows.len();
+        }
+        let Some(content) = article.select(&content).next() else {
             continue;
         };
         // Quotes repeat earlier posts: keep only who was quoted.
@@ -271,22 +335,19 @@ fn render_thread(document: &str, id: u64, page: u32, offset: usize) -> Result<St
         }
         rows.push(format!(
             "--- {} ({})",
-            post.value().attr("data-author").unwrap_or("?"),
-            date_of(post)
+            article.value().attr("data-author").unwrap_or("?"),
+            date_of(article)
         ));
         rows.extend(html::to_text(&markup).lines().flat_map(wrap));
     }
     if rows.is_empty() {
-        bail!("no posts on page {page} of this thread");
+        bail!("no posts on page {current} of this thread");
     }
-    let pages = document
-        .select(&selector(".pageNav-main li.pageNav-page a"))
-        .filter_map(|a| text_of(a).parse::<u32>().ok())
-        .max()
-        .unwrap_or(1);
     let mut lines = vec![format!(
-        "{title} | {SITE}/threads/{id}/ | page {page} of {pages}"
+        "{title} | {SITE}/threads/{id}/ | page {current} of {pages}"
     )];
+    // An explicit offset continues a cut-off answer; otherwise start at the linked post.
+    let offset = if offset > 0 { offset } else { start };
     paged(&mut lines, &rows, offset, rows.len());
     Ok(finish(lines))
 }
@@ -307,6 +368,8 @@ mod tests {
             6161002
         );
         assert!(thread_id("https://example.com/x").is_err());
+        assert_eq!(post_id("6161002/post-42"), Some(42));
+        assert_eq!(thread_id("6161002/post-42").ok(), Some(6161002));
     }
 
     #[test]
@@ -315,7 +378,8 @@ mod tests {
             <a href="/threads/lily-pads.42/">Lily Pad farming</a></h3>
             <div class="contentRow-snippet">Where   is best?</div>
             <time datetime="2026-11-15T01:47:29-0500">Nov</time></li></ol>"#;
-        let out = render_search(page, "lily", 1, 0);
+        let out = render_search(page, "lily", 1, 0).unwrap();
+        assert!(render_search(page, "lily", 3, 0).is_err());
         assert_eq!(
             out.lines().nth(1),
             Some("[42] Lily Pad farming (2026-11-15) — Where is best?")
@@ -327,7 +391,8 @@ mod tests {
         let page = r#"<h1 class="p-title-value">Obsidian</h1>
             <article class="message message--post" data-author="Ann"><time datetime="2026-01-02T00:00:00-0500"></time>
             <div class="message-body"><div class="bbWrapper"><blockquote class="bbCodeBlock bbCodeBlock--quote" data-quote="Bob"><div>old text</div></blockquote>Use the End.<br>Really.</div></div></article>"#;
-        let out = render_thread(page, 7, 1, 0).unwrap();
+        let out = render_thread(page, 7, Some(1), None, 0).unwrap();
+        assert!(render_thread(page, 7, Some(5), None, 0).is_err());
         assert_eq!(
             out,
             "Obsidian | https://hypixel.net/threads/7/ | page 1 of 1\n--- Ann (2026-01-02)\n[quotes Bob]\nUse the End.\nReally."

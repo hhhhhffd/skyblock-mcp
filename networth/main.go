@@ -25,6 +25,9 @@ const (
 	maxBodyBytes = 32 << 20
 	// Older cached prices are refetched before calculating.
 	maxPriceAge = 10 * time.Minute
+	// How long a request waits for fresh prices before using the copy in hand. The caller gives
+	// up after 30 seconds, while a failing source takes the library up to a minute.
+	refreshWait = 10 * time.Second
 )
 
 type request struct {
@@ -143,22 +146,61 @@ func networthHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 // loadReference loads item prices and the Hypixel item list and returns the age of the prices.
-// With force, or when they are older than maxPriceAge, they are refetched. The library answers
-// with its old copy if a refetch fails, which the returned age makes visible.
+// With force, or when they are older than maxPriceAge, it tries to refetch them, but answers with
+// the old copy if that is slow or fails, which the returned age makes visible.
 func loadReference(force bool) (time.Duration, error) {
-	prices, err := networth.GetPrices(!force, 0, 0)
+	// With a copy in hand the library answers at once and refreshes it in the background.
+	prices, err := networth.GetPrices(true, int64(maxPriceAge.Seconds()), 0)
 	if err != nil {
 		return 0, err
 	}
-	if !force && priceAge(prices) > maxPriceAge {
-		if prices, err = networth.GetPrices(false, 0, 0); err != nil {
-			return 0, err
-		}
-	}
-	if _, err := networth.GetItems(!force, 0, 0); err != nil {
+	if _, err := networth.GetItems(true, 0, 0); err != nil {
 		return 0, err
 	}
+	if force || priceAge(prices) > maxPriceAge {
+		fresh, ok := within(refreshWait, func() (map[string]float64, error) {
+			if force {
+				if _, err := networth.GetItems(false, 0, 0); err != nil {
+					return nil, err
+				}
+			}
+			return networth.GetPrices(false, 0, 0)
+		})
+		if ok {
+			prices = fresh
+		}
+	}
 	return priceAge(prices), nil
+}
+
+// within runs fetch and reports whether it succeeded before the timeout. A slow fetch keeps
+// running, so that a later request finds its result in the library cache.
+func within[T any](timeout time.Duration, fetch func() (T, error)) (T, bool) {
+	type result struct {
+		value T
+		err   error
+	}
+	done := make(chan result, 1)
+	go func() {
+		defer func() {
+			if recovered := recover(); recovered != nil {
+				done <- result{err: fmt.Errorf("panic while refreshing: %v", recovered)}
+			}
+		}()
+		value, err := fetch()
+		done <- result{value, err}
+	}()
+	select {
+	case r := <-done:
+		if r.err != nil {
+			log.Printf("refresh failed, using the cached copy: %v", r.err)
+		}
+		return r.value, r.err == nil
+	case <-time.After(timeout):
+		log.Printf("refresh is slow, using the cached copy")
+		var none T
+		return none, false
+	}
 }
 
 // priceAge reads the download time the library stores under "lastUpdated".
