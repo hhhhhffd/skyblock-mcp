@@ -1,0 +1,8 @@
+# Profile tools
+- `player` omitted = server owner. Any Minecraft name or UUID works.
+- `profile` is the cute name (see `overview`). Omitted = owner's configured profile, else the one selected in game.
+- Data is cached for 15 seconds. `force=true` fetches again.
+- "inventory API disabled" or empty containers: the player must enable it in SkyBlock Menu > Settings > API Settings.
+- Hypixel data lags behind the game: it updates when the player switches servers or on autosave.
+- To find an item anywhere: `inventory` with only `query`.
+- Networth is an estimate from third-party price data.

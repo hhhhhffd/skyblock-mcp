@@ -1,0 +1,15 @@
+# Tools
+Profile (take `player`, `profile`, `force`):
+- overview: summary and profile list. Start here.
+- skills [section: mining|farming|fishing]
+- gear [section: armor|equipment|weapons|wardrobe]
+- accessories [section: owned|missing|duplicates]
+- pets
+- inventory [section: inventory|enderchest|backpacks|vault|sacks|potions|fishing|quiver]
+- collections [section: farming|mining|combat|foraging|fishing|rift]
+- minions, slayers
+- dungeons [section: floors|master]
+- misc [section: essence|kills|crimson|rift|bestiary]
+- networth [section: category name]
+Market: bazaar, auctions, item (all need `query`).
+Other topics: guide topic=profile | market | context

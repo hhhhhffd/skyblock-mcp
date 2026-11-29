@@ -1,0 +1,16 @@
+pub mod accessories;
+pub mod auctions;
+pub mod bazaar;
+pub mod collections;
+pub mod dungeons;
+pub mod gear;
+pub mod guide;
+pub mod inventory;
+pub mod item;
+pub mod minions;
+pub mod misc;
+pub mod networth;
+pub mod overview;
+pub mod pets;
+pub mod skills;
+pub mod slayers;
