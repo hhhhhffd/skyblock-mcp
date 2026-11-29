@@ -1,6 +1,6 @@
 //! Search and reading of the SkyBlock sections of the Hypixel forums (public guest access).
 
-use std::{collections::HashSet, time::Duration};
+use std::{collections::HashSet, sync::Arc, time::Duration};
 
 use anyhow::{Context, Result, anyhow, bail};
 use reqwest::{
@@ -25,6 +25,8 @@ const SEARCH_TTL: Duration = Duration::from_secs(600);
 const THREAD_TTL: Duration = Duration::from_secs(300);
 const SNIPPET_CHARS: usize = 140;
 const MAX_PAGE: u32 = 1000;
+/// Earlier result pages checked for threads already listed.
+const REPEAT_PAGES: u32 = 5;
 
 pub struct Forum {
     searches: Cache<String>,
@@ -46,18 +48,42 @@ pub async fn search(app: &App, args: &ForumSearchArgs) -> Result<String> {
         bail!("query must not be empty");
     }
     let page = page_number(args.page)?;
+    let document = result_page(app, args, query, page).await?;
+    // Full text search lists posts, so one thread comes back page after page.
+    let mut listed = HashSet::new();
+    if args.full_text {
+        for earlier in page.saturating_sub(REPEAT_PAGES).max(1)..page {
+            let document = result_page(app, args, query, earlier).await?;
+            listed.extend(thread_ids(&Html::parse_document(&document)));
+        }
+    }
+    render_search(&document, query, page, args.offset, listed)
+}
+
+async fn result_page(
+    app: &App,
+    args: &ForumSearchArgs,
+    query: &str,
+    page: u32,
+) -> Result<Arc<String>> {
     let key = format!(
         "{}|{}|{page}|{}",
         args.full_text,
         args.newest,
         query.to_lowercase()
     );
-    let document = app
-        .forum
+    app.forum
         .searches
         .get(&key, false, || run_search(app, args, query, page))
-        .await?;
-    render_search(&document, query, page, args.offset)
+        .await
+}
+
+/// The threads of every result on a search page.
+fn thread_ids(document: &Html) -> Vec<u64> {
+    document
+        .select(&selector("li.block-row .contentRow-title a"))
+        .filter_map(|link| thread_id(link.value().attr("href")?).ok())
+        .collect()
 }
 
 /// Submits the forum search form as a guest and returns the result page.
@@ -79,11 +105,7 @@ async fn run_search(app: &App, args: &ForumSearchArgs, query: &str, page: u32) -
             if args.newest { "date" } else { "relevance" }.to_string(),
         ),
     ];
-    if args.full_text {
-        // One result per thread: listed by post, one thread fills page after page.
-        form.push(("search_type".to_string(), "post".to_string()));
-        form.push(("grouped".to_string(), "1".to_string()));
-    } else {
+    if !args.full_text {
         form.push(("c[title_only]".to_string(), "1".to_string()));
     }
     for (index, section) in SECTIONS.iter().enumerate() {
@@ -244,7 +266,14 @@ fn date_of(element: ElementRef) -> String {
         .to_string()
 }
 
-fn render_search(document: &str, query: &str, page: u32, offset: usize) -> Result<String> {
+/// `listed` holds the threads of earlier pages, which are not repeated.
+fn render_search(
+    document: &str,
+    query: &str,
+    page: u32,
+    offset: usize,
+    listed: HashSet<u64>,
+) -> Result<String> {
     let document = Html::parse_document(document);
     let (current, last) = page_numbers(&document);
     if current != page {
@@ -254,8 +283,9 @@ fn render_search(document: &str, query: &str, page: u32, offset: usize) -> Resul
         selector(".contentRow-title a"),
         selector(".contentRow-snippet"),
     );
-    // Should a thread still be listed twice, keep the first of its results.
-    let mut threads = HashSet::new();
+    // Full text search lists every matching post: keep the first of each thread.
+    let repeats_possible = !listed.is_empty();
+    let mut threads = listed;
     let rows: Vec<String> = document
         .select(&selector("li.block-row"))
         .filter_map(|row| {
@@ -285,20 +315,25 @@ fn render_search(document: &str, query: &str, page: u32, offset: usize) -> Resul
             ))
         })
         .collect();
-    if rows.is_empty() {
+    let more = document
+        .select(&selector("a.pageNav-jump--next"))
+        .next()
+        .is_some();
+    let mut lines = if !rows.is_empty() {
+        vec![format!(
+            "forum results for '{query}', page {page}. Read one with forum_thread(thread=id)"
+        )]
+    } else if repeats_possible && !thread_ids(&document).is_empty() {
+        vec![format!(
+            "page {page} of '{query}' only repeats threads of earlier pages"
+        )]
+    } else {
         return Ok(format!(
             "no forum results for '{query}' on page {page} (try fewer words or full_text=true)"
         ));
-    }
-    let mut lines = vec![format!(
-        "forum results for '{query}', page {page}. Read one with forum_thread(thread=id)"
-    )];
+    };
     paged(&mut lines, &rows, offset, rows.len());
-    if document
-        .select(&selector("a.pageNav-jump--next"))
-        .next()
-        .is_some()
-    {
+    if more {
         lines.push(format!("more results: page={}", page + 1));
     }
     Ok(finish(lines))
@@ -392,8 +427,13 @@ mod tests {
             <a href="/threads/lily-pads.42/">Lily Pad farming</a></h3>
             <div class="contentRow-snippet">Where   is best?</div>
             <time datetime="2026-11-15T01:47:29-0500">Nov</time></li></ol>"#;
-        let out = render_search(page, "lily", 1, 0).unwrap();
-        assert!(render_search(page, "lily", 3, 0).is_err());
+        let out = render_search(page, "lily", 1, 0, HashSet::new()).unwrap();
+        assert!(render_search(page, "lily", 3, 0, HashSet::new()).is_err());
+        let repeated = render_search(page, "lily", 1, 0, HashSet::from([42])).unwrap();
+        assert_eq!(
+            repeated,
+            "page 1 of 'lily' only repeats threads of earlier pages"
+        );
         assert_eq!(
             out.lines().nth(1),
             Some("[42] Lily Pad farming (2026-11-15) — Where is best?")
