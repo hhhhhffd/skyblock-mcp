@@ -38,7 +38,12 @@ enum Section {
 }
 
 pub async fn run(app: &App, args: &SectionArgs) -> Result<String> {
-    let section = match args.section.as_deref() {
+    let wanted = args
+        .section
+        .as_deref()
+        .map(|s| s.trim().to_lowercase())
+        .filter(|s| !s.is_empty());
+    let section = match wanted.as_deref() {
         None => Section::All,
         Some("mining") => Section::Mining,
         Some("farming") => Section::Farming,
@@ -322,6 +327,9 @@ fn medal_of(contest: &Value) -> Option<&str> {
     let position = contest["claimed_position"].as_f64()?;
     let participants = contest["claimed_participants"].as_f64()?;
     let within = |share: f64| position <= (participants * share).trunc();
+    if !within(0.60) {
+        return None;
+    }
     Some(if within(0.02) {
         "diamond"
     } else if within(0.05) {

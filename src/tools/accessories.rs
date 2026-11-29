@@ -316,7 +316,8 @@ impl Catalog {
             accessory_ids.insert(id.to_string());
             // Lower tiers of an upgrade chain are listed in `talisman_upgrades` as keys.
             let lower_tier = upgrades[id].is_array();
-            if ignored.contains(id) || base_of(id) != id || lower_tier {
+            let rift_only = item["origin"] == "RIFT" && item["rift_transferrable"] != true;
+            if ignored.contains(id) || base_of(id) != id || lower_tier || rift_only {
                 continue;
             }
             families.push(Listing {
@@ -449,10 +450,17 @@ fn stored_accessories(member: &Value, catalog: &Catalog) -> Result<Vec<(Accessor
 
 fn summary(member: &Value, bag: &Bag, talisman_count: usize, catalog: &Catalog) -> Vec<String> {
     let storage = &member["accessory_bag_storage"];
+    let held: HashSet<&str> = bag.active.iter().map(|a| base_of(&a.id)).collect();
+    let owned = catalog
+        .families
+        .iter()
+        .filter(|l| held.contains(base_of(&l.id)))
+        .count();
     let mut lines = vec![format!(
-        "Unique: {}/{} accessories active, {talisman_count} in talisman bag ({} inactive)",
-        bag.active.len(),
+        "Families owned: {owned}/{} (missing {}); {} active accessories, {talisman_count} in talisman bag ({} inactive)",
         catalog.families.len(),
+        catalog.families.len() - owned,
+        bag.active.len(),
         bag.inactive.len(),
     )];
 

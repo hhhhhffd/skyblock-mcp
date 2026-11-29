@@ -10,8 +10,8 @@ use crate::{
     profile::Profile,
 };
 
-/// Most valuable items the service keeps per category (see networth/main.go).
-const KEPT_ITEMS: usize = 50;
+/// Prices older than this are worth mentioning.
+const STALE_PRICES_SECONDS: u64 = 600;
 
 pub async fn run(app: &App, args: &SectionArgs) -> Result<String> {
     let profile = Profile::load(
@@ -45,6 +45,21 @@ pub async fn run(app: &App, args: &SectionArgs) -> Result<String> {
         "force": args.force,
     });
     let result = calculate(app, &body).await?;
+    if profile.member()["inventory"].is_null() {
+        notes.push(
+            "note: inventory API is disabled, stored items are not counted: the total is far too low"
+                .into(),
+        );
+    }
+    if let Some(age) = result["pricesAgeSeconds"]
+        .as_u64()
+        .filter(|&age| age > STALE_PRICES_SECONDS)
+    {
+        notes.push(format!(
+            "note: prices are {} minutes old, refreshing them failed",
+            age / 60
+        ));
+    }
 
     let header = profile.header();
     match args
@@ -156,14 +171,9 @@ fn render_section(
     let mut lines = vec![
         header.to_string(),
         format!(
-            "{section} total {}, {} matching item(s){}",
+            "{section} total {}, {} matching item(s)",
             amount(&category["total"]),
             items.len(),
-            if category["items"].as_array().map_or(0, Vec::len) == KEPT_ITEMS {
-                format!(", only the {KEPT_ITEMS} most valuable are known")
-            } else {
-                String::new()
-            },
         ),
     ];
     for (rank, item) in items

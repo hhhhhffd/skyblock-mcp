@@ -49,9 +49,13 @@ fn boss_line(id: &str, boss: &Value, leveling: &Value) -> Result<String> {
         Some(next) => format!("{} XP to level {}", num(next - xp), level + 1),
         None => "max level".to_string(),
     };
-    let tiers: Vec<f64> = (0..)
-        .map_while(|tier| boss[format!("boss_kills_tier_{tier}")].as_f64())
+    // The API omits tiers never killed, so a gap does not end the list.
+    let mut tiers: Vec<f64> = (0..5)
+        .map(|tier| amount(&boss[format!("boss_kills_tier_{tier}")]))
         .collect();
+    while tiers.last() == Some(&0.0) {
+        tiers.pop();
+    }
     let kills = tiers.iter().fold(0.0, |total, count| total + count);
     let by_tier: Vec<String> = tiers
         .iter()

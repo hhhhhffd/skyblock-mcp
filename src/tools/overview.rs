@@ -52,7 +52,7 @@ pub async fn run(app: &App, args: &PlayerArgs) -> Result<String> {
         fairy_souls(member),
         format!("Skill average {average}"),
         format!(
-            "Magical power {}, selected power {}",
+            "Highest magical power {}, selected power {}",
             num(power["highest_magical_power"].as_f64().unwrap_or(0.0)),
             power["selected_power"]
                 .as_str()

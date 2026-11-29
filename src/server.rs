@@ -76,7 +76,7 @@ impl SkyblockServer {
     }
 
     #[tool(
-        description = "Stored items grouped by name. section: inventory, enderchest, backpacks, vault, sacks, potions, fishing, quiver; omit to search all with query.",
+        description = "Stored items grouped by name. section: inventory, enderchest, backpacks, vault, sacks, potions, fishing, quiver, worn, wardrobe, accessories, other; omit to search all with query.",
         annotations(read_only_hint = true)
     )]
     async fn inventory(&self, Parameters(args): Parameters<SectionArgs>) -> CallToolResult {

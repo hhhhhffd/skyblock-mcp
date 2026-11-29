@@ -40,10 +40,10 @@ fn render(header: &str, member: &Value, args: &SectionArgs) -> Result<String> {
     let body = match section.map(str::to_lowercase).as_deref() {
         None => summary(member),
         Some("essence") => essence(member),
-        Some("kills") => kills(member, query.as_deref(), count),
+        Some("kills") => kills(member, query.as_deref(), count, args.offset),
         Some("crimson") => crimson(member),
         Some("rift") => rift(member),
-        Some("bestiary") => bestiary(member, query.as_deref(), count),
+        Some("bestiary") => bestiary(member, query.as_deref(), count, args.offset),
         Some(other) => bail!("unknown section '{other}', valid: {}", SECTIONS.join(", ")),
     };
     let mut lines = vec![header.to_string()];
@@ -97,7 +97,7 @@ fn essence(member: &Value) -> Vec<String> {
     lines
 }
 
-fn kills(member: &Value, query: Option<&str>, count: usize) -> Vec<String> {
+fn kills(member: &Value, query: Option<&str>, count: usize, offset: usize) -> Vec<String> {
     let stats = &member["player_stats"];
     let (Some(kills), Some(deaths)) = (stats["kills"].as_object(), stats["deaths"].as_object())
     else {
@@ -111,9 +111,9 @@ fn kills(member: &Value, query: Option<&str>, count: usize) -> Vec<String> {
         num(total(kills)),
         kill_counts.len()
     )];
-    lines.extend(top_mobs(&kill_counts, query, count));
+    lines.extend(top_mobs(&kill_counts, query, count, offset));
     lines.push(format!("deaths: {} total", num(total(deaths))));
-    lines.extend(top_mobs(&death_counts, query, count));
+    lines.extend(top_mobs(&death_counts, query, count, offset));
     lines
 }
 
@@ -193,7 +193,7 @@ fn rift(member: &Value) -> Vec<String> {
     ]
 }
 
-fn bestiary(member: &Value, query: Option<&str>, count: usize) -> Vec<String> {
+fn bestiary(member: &Value, query: Option<&str>, count: usize, offset: usize) -> Vec<String> {
     let bestiary = &member["bestiary"];
     let Some(kills) = bestiary["kills"].as_object() else {
         return unavailable("bestiary");
@@ -206,7 +206,7 @@ fn bestiary(member: &Value, query: Option<&str>, count: usize) -> Vec<String> {
         figure(milestone),
         counts.len()
     )];
-    lines.extend(top_mobs(&counts, query, count));
+    lines.extend(top_mobs(&counts, query, count, offset));
     lines
 }
 
@@ -222,7 +222,12 @@ fn total(map: &Map<String, Value>) -> f64 {
     mob_counts(map).iter().map(|(_, n)| n).sum()
 }
 
-fn top_mobs(counts: &[(&str, f64)], query: Option<&str>, count: usize) -> Vec<String> {
+fn top_mobs(
+    counts: &[(&str, f64)],
+    query: Option<&str>,
+    count: usize,
+    offset: usize,
+) -> Vec<String> {
     let mut matched: Vec<&(&str, f64)> = counts
         .iter()
         .filter(|(id, _)| {
@@ -232,6 +237,7 @@ fn top_mobs(counts: &[(&str, f64)], query: Option<&str>, count: usize) -> Vec<St
     matched.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(b.0)));
     matched
         .into_iter()
+        .skip(offset)
         .take(count)
         .map(|(id, n)| format!("{}: {}", title(id), num(*n)))
         .collect()

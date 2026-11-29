@@ -31,10 +31,13 @@ impl Neu {
         self.cache
             .get(name, false, || async {
                 let path = self.dir.join(name);
-                match self.download(name).await {
-                    Ok(text) => {
-                        let value = serde_json::from_str(&text)
-                            .with_context(|| format!("NEU {name} is not JSON"))?;
+                let downloaded = self.download(name).await.and_then(|text| {
+                    let value = serde_json::from_str(&text)
+                        .with_context(|| format!("NEU {name} is not JSON"))?;
+                    Ok((text, value))
+                });
+                match downloaded {
+                    Ok((text, value)) => {
                         if let Err(error) = self.store(&path, &text).await {
                             tracing::warn!(%error, name, "cannot save NEU file");
                         }

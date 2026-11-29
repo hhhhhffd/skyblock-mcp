@@ -144,7 +144,7 @@ fn entries(
             let amount: f64 = members
                 .values()
                 .filter_map(|m| m["collection"][id.as_str()].as_f64())
-                .sum();
+                .fold(0.0, |total, amount| total + amount);
             let required: Vec<f64> = item["tiers"]
                 .as_array()
                 .into_iter()

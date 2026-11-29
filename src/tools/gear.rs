@@ -1,5 +1,7 @@
 //! Equipped armor and equipment, weapons in storage and wardrobe loadouts.
 
+use std::collections::{BTreeMap, HashSet};
+
 use anyhow::{Context, Result, bail};
 use serde_json::Value;
 
@@ -26,6 +28,12 @@ const RARITY_ORDER: [&str; 10] = [
     "VERY SPECIAL",
 ];
 const ARMOR_PIECES: [&str; 4] = ["HELMET", "CHESTPLATE", "LEGGINGS", "BOOTS"];
+const EQUIPMENT_SLOTS: [&str; 4] = [
+    "EQUIPMENT_SLOT_1",
+    "EQUIPMENT_SLOT_2",
+    "EQUIPMENT_SLOT_3",
+    "EQUIPMENT_SLOT_4",
+];
 const ENCHANTMENTS_SHOWN: usize = 3;
 
 pub async fn run(app: &App, args: &SectionArgs) -> Result<String> {
@@ -71,7 +79,7 @@ pub async fn run(app: &App, args: &SectionArgs) -> Result<String> {
             push_items(&mut lines, equipment.iter().filter(|i| matches(i, &query)));
         }
         Some("weapons") => weapons(member, args, &query, &mut lines)?,
-        Some("wardrobe") => wardrobe(member, &query, &mut lines)?,
+        Some("wardrobe") => wardrobe(member, args, &query, &mut lines)?,
         Some(other) => {
             bail!("unknown gear section '{other}', use one of: armor, equipment, weapons, wardrobe")
         }
@@ -204,68 +212,129 @@ fn weapons(member: &Value, args: &SectionArgs, query: &str, lines: &mut Vec<Stri
     Ok(())
 }
 
-/// One line per wardrobe slot (loadout), with its armor set and equipment set.
-fn wardrobe(member: &Value, query: &str, lines: &mut Vec<String>) -> Result<()> {
-    let loadout = &member["loadout"];
-    let Some(slots) = loadout["loadouts"].as_object() else {
-        bail!("wardrobe data is not available for this profile");
-    };
-    let equipped = member["inventory"]["wardrobe_equipped_slot"].as_u64();
-    let mut keys: Vec<&String> = slots.keys().collect();
-    keys.sort_by_key(|k| k.parse::<u64>().unwrap_or(u64::MAX));
+const DEFAULT_WARDROBE_LIMIT: usize = 20;
 
-    let mut shown = Vec::new();
-    for key in keys {
-        let slot = &slots[key];
-        let marker = if key.parse::<u64>().ok() == equipped {
-            " (equipped)"
-        } else {
-            ""
-        };
-        let name = slot["name"].as_str().unwrap_or(key);
-        let mut armor = Vec::new();
-        if let Some(set) = slot["armor_set_id"].as_u64() {
-            for piece in ARMOR_PIECES {
-                let item = first_item(&loadout["armor"][set.to_string()][piece])?;
-                let shown = item.map_or_else(|| "-".to_string(), |i| short(&i));
-                armor.push(format!("{} {shown}", piece.to_lowercase()));
-            }
-        }
-        let mut equipment = Vec::new();
-        if let Some(set) = slot["equipment_set_id"].as_u64()
-            && let Some(pieces) = loadout["equipment"][set.to_string()].as_object()
-        {
-            for (slot_name, value) in pieces {
-                if slot_name.starts_with("EQUIPMENT_SLOT_")
-                    && let Some(item) = first_item(value)?
-                {
-                    equipment.push(short(&item));
-                }
-            }
-        }
-        let line = if armor.is_empty() && equipment.is_empty() {
-            format!("{name}{marker}: empty")
-        } else {
-            let list = |parts: Vec<String>| {
-                if parts.is_empty() {
-                    "none".to_string()
-                } else {
-                    parts.join(", ")
-                }
+/// Loadouts with their armor and equipment sets, followed by saved sets no loadout uses.
+/// The worn set is stored empty under `loadout`: its items are in the equipped containers.
+fn wardrobe(
+    member: &Value,
+    args: &SectionArgs,
+    query: &str,
+    lines: &mut Vec<String>,
+) -> Result<()> {
+    let loadout = &member["loadout"];
+    if !loadout.is_object() {
+        bail!("wardrobe data is not available for this profile");
+    }
+    let armor = Sets::read(
+        &loadout["armor"],
+        &member["inventory"]["inv_armor"],
+        &ARMOR_PIECES,
+    )?;
+    let equipment = Sets::read(
+        &loadout["equipment"],
+        &member["inventory"]["equipment_contents"],
+        &EQUIPMENT_SLOTS,
+    )?;
+
+    let mut entries = Vec::new();
+    let (mut used_armor, mut used_equipment) = (HashSet::new(), HashSet::new());
+    if let Some(slots) = loadout["loadouts"].as_object() {
+        for key in sorted_ids(slots) {
+            let slot = &slots[&key.to_string()];
+            let armor_id = slot["armor_set_id"].as_u64();
+            let equipment_id = slot["equipment_set_id"].as_u64();
+            used_armor.extend(armor_id);
+            used_equipment.extend(equipment_id);
+            let worn = (armor_id.is_some() || equipment_id.is_some())
+                && armor_id.is_none_or(|id| armor.equipped == Some(id))
+                && equipment_id.is_none_or(|id| equipment.equipped == Some(id));
+            let marker = if worn { " (equipped)" } else { "" };
+            let name = slot["name"]
+                .as_str()
+                .map_or_else(|| format!("Loadout {key}"), str::to_string);
+            let pieces = |sets: &Sets, id: Option<u64>| {
+                id.and_then(|id| sets.pieces(id))
+                    .unwrap_or_else(|| "none".to_string())
             };
-            format!(
-                "{name}{marker}: armor {}; equipment {}",
-                list(armor),
-                list(equipment)
-            )
-        };
-        if query.is_empty() || line.to_lowercase().contains(query) {
-            shown.push(line);
+            entries.push(if armor_id.is_none() && equipment_id.is_none() {
+                format!("{name}: empty")
+            } else {
+                format!(
+                    "{name}{marker}: armor {}; equipment {}",
+                    pieces(&armor, armor_id),
+                    pieces(&equipment, equipment_id)
+                )
+            });
         }
     }
-    lines.push(format!("{} wardrobe slot(s)", shown.len()));
-    lines.extend(shown.into_iter().map(|line| format!("- {line}")));
+    for (kind, sets, used) in [
+        ("Armor", &armor, &used_armor),
+        ("Equipment", &equipment, &used_equipment),
+    ] {
+        for id in sets.items.keys().filter(|id| !used.contains(*id)) {
+            let marker = if sets.equipped == Some(*id) {
+                " (equipped)"
+            } else {
+                ""
+            };
+            if let Some(pieces) = sets.pieces(*id) {
+                entries.push(format!("{kind} set {id}{marker}, in no loadout: {pieces}"));
+            }
+        }
+    }
+    entries.retain(|line| query.is_empty() || line.to_lowercase().contains(query));
+    lines.push(format!("{} wardrobe entries", entries.len()));
+    lines.extend(
+        entries
+            .into_iter()
+            .skip(args.offset)
+            .take(limit(args.limit, DEFAULT_WARDROBE_LIMIT))
+            .map(|line| format!("- {line}")),
+    );
     Ok(())
+}
+
+/// Saved armor or equipment sets by id.
+struct Sets {
+    items: BTreeMap<u64, Vec<String>>,
+    equipped: Option<u64>,
+}
+
+impl Sets {
+    fn read(saved: &Value, worn: &Value, slots: &[&str]) -> Result<Self> {
+        let equipped = saved["equipped_set"].as_u64();
+        let mut items = BTreeMap::new();
+        if let Some(sets) = saved.as_object() {
+            for id in sorted_ids(sets) {
+                let mut pieces = Vec::new();
+                for slot in slots {
+                    if let Some(item) = first_item(&sets[&id.to_string()][*slot])? {
+                        pieces.push(short(&item));
+                    }
+                }
+                items.insert(id, pieces);
+            }
+        }
+        if let Some(id) = equipped {
+            let pieces = decode_container(worn)?.unwrap_or_default();
+            items.insert(id, pieces.iter().map(short).collect());
+        }
+        Ok(Self { items, equipped })
+    }
+
+    /// `None` for a set holding nothing.
+    fn pieces(&self, id: u64) -> Option<String> {
+        let pieces = self.items.get(&id)?;
+        (!pieces.is_empty()).then(|| pieces.join(", "))
+    }
+}
+
+/// The numeric keys of a map, ascending.
+fn sorted_ids(map: &serde_json::Map<String, Value>) -> Vec<u64> {
+    let mut ids: Vec<u64> = map.keys().filter_map(|k| k.parse().ok()).collect();
+    ids.sort_unstable();
+    ids
 }
 
 fn first_item(container: &Value) -> Result<Option<Item>> {
@@ -316,24 +385,39 @@ mod tests {
     }
 
     #[test]
-    fn wardrobe_lists_each_slot_on_one_line() {
+    fn marks_the_loadout_whose_sets_are_worn_and_pages_entries() {
         let member = json!({
-            "inventory": {"wardrobe_equipped_slot": 2},
+            "inventory": {},
             "loadout": {
                 "loadouts": {
                     "1": {"name": "Loadout 1"},
-                    "2": {"name": "Loadout 2", "armor_set_id": 1}
+                    "2": {"name": "Loadout 2", "armor_set_id": 8}
                 },
-                "armor": {"1": {"HELMET": {"type": 0}}}
+                "armor": {"equipped_set": 8}
             }
         });
+        let mut args = SectionArgs {
+            player: None,
+            profile: None,
+            section: None,
+            query: None,
+            limit: None,
+            offset: 0,
+            force: false,
+        };
         let mut lines = Vec::new();
-        wardrobe(&member, "", &mut lines).unwrap();
-        assert_eq!(lines[0], "2 wardrobe slot(s)");
-        assert_eq!(lines[1], "- Loadout 1: empty");
+        wardrobe(&member, &args, "", &mut lines).unwrap();
         assert_eq!(
-            lines[2],
-            "- Loadout 2 (equipped): armor helmet -, chestplate -, leggings -, boots -; equipment none"
+            lines,
+            [
+                "2 wardrobe entries",
+                "- Loadout 1: empty",
+                "- Loadout 2 (equipped): armor none; equipment none"
+            ]
         );
+        args.offset = 1;
+        let mut paged = Vec::new();
+        wardrobe(&member, &args, "", &mut paged).unwrap();
+        assert_eq!(paged.len(), 2);
     }
 }

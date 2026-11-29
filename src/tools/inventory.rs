@@ -13,7 +13,7 @@ use crate::{
     profile::Profile,
 };
 
-const GROUPS: [&str; 8] = [
+const GROUPS: [&str; 12] = [
     "inventory",
     "enderchest",
     "backpacks",
@@ -22,6 +22,10 @@ const GROUPS: [&str; 8] = [
     "potions",
     "fishing",
     "quiver",
+    "worn",
+    "wardrobe",
+    "accessories",
+    "other",
 ];
 const DEFAULT_LIMIT: usize = 15;
 const LOCATIONS_SHOWN: usize = 4;
@@ -136,6 +140,41 @@ impl Storage {
                 entries: None,
             }),
         }
+        let extra = [
+            ("worn", "worn armor", &inventory["inv_armor"]),
+            ("worn", "worn equipment", &inventory["equipment_contents"]),
+            ("accessories", "accessory bag", &bags["talisman_bag"]),
+            ("other", "sack of sacks", &bags["sacks_bag"]),
+        ];
+        for (group, label, value) in extra {
+            containers.push(Container {
+                group,
+                label: label.to_string(),
+                entries: decode_entries(label, value)?,
+            });
+        }
+        // Saved sets (`loadout`) and the less common storages: any nested `{data}` container.
+        for (group, label, value) in [
+            ("wardrobe", "wardrobe", &member["loadout"]),
+            ("other", "rift", &member["rift"]["inventory"]),
+            ("other", "shared", &member["shared_inventory"]),
+            (
+                "other",
+                "hunting toolkit",
+                &member["foraging"]["hunting_toolkit"],
+            ),
+            (
+                "other",
+                "farming toolkit",
+                &member["garden_player_data"]["farming_toolkit"],
+            ),
+        ] {
+            containers.push(Container {
+                group,
+                label: label.to_string(),
+                entries: nested_entries(label, value)?,
+            });
+        }
         containers.push(Container {
             group: "sacks",
             label: "sacks".into(),
@@ -160,6 +199,20 @@ fn decode_entries(location: &str, container: &Value) -> Result<Option<Vec<Entry>
             })
             .collect()
     }))
+}
+
+/// Items of every `{ "data": ... }` container anywhere below `value`.
+fn nested_entries(location: &str, value: &Value) -> Result<Option<Vec<Entry>>> {
+    if value["data"].is_string() {
+        return decode_entries(location, value);
+    }
+    let mut all: Option<Vec<Entry>> = None;
+    for child in value.as_object().into_iter().flatten().map(|(_, v)| v) {
+        if let Some(entries) = nested_entries(location, child)? {
+            all.get_or_insert_default().extend(entries);
+        }
+    }
+    Ok(all)
 }
 
 /// Sack counts keyed by item id; sacks holding none are skipped.

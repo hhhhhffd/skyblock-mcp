@@ -10,6 +10,8 @@ use crate::{
 };
 
 const SITE: &str = "https://hypixelskyblock.minecraft.wiki";
+/// Page text per answer, leaving room for the continuation note under the output cap.
+const PAGE_BYTES: usize = 3900;
 /// Longer source lines are wrapped so paging by line stays fine grained.
 const WRAP_AT: usize = 400;
 
@@ -145,7 +147,18 @@ fn render_page(title: &str, text: &str, section: Option<&str>, offset: usize) ->
         let names: Vec<_> = headings.iter().map(|h| h.2).collect();
         lines.push(format!("Sections: {}", names.join(", ")));
     }
-    lines.extend(content.into_iter().skip(offset));
+    let mut used: usize = lines.iter().map(|l| l.len() + 1).sum();
+    for (index, line) in content.iter().enumerate().skip(offset) {
+        used += line.len() + 1;
+        if used > PAGE_BYTES {
+            lines.push(format!(
+                "…{} more lines, continue with offset={index}",
+                content.len() - index
+            ));
+            break;
+        }
+        lines.push(line.clone());
+    }
     Ok(finish(lines))
 }
 
@@ -245,6 +258,18 @@ mod tests {
         assert!(out.contains("from Necron") && out.contains("recipe"));
         assert!(!out.contains("fun"));
         assert!(render_page("Hyperion", TEXT, Some("nope"), 0).is_err());
+    }
+
+    #[test]
+    fn tells_where_to_continue_a_long_page() {
+        let text = vec!["x".repeat(300); 40].join("\n");
+        let first = render_page("Long", &text, None, 0).unwrap();
+        assert!(
+            first.ends_with("more lines, continue with offset=12"),
+            "{first}"
+        );
+        let next = render_page("Long", &text, None, 12).unwrap();
+        assert!(next.contains("continue with offset=2"));
     }
 
     #[test]

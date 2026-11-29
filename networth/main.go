@@ -23,8 +23,8 @@ const (
 	defaultAddr = "127.0.0.1:8788"
 	// A member with a full museum and every inventory stays well below this.
 	maxBodyBytes = 32 << 20
-	// Items kept per category in the response; the totals always cover every item.
-	maxItemsPerType = 50
+	// Older cached prices are refetched before calculating.
+	maxPriceAge = 10 * time.Minute
 )
 
 type request struct {
@@ -58,6 +58,8 @@ type response struct {
 	Unsoulbound float64            `json:"unsoulbound"`
 	NonCosmetic float64            `json:"nonCosmetic"`
 	Types       map[string]typeOut `json:"types"`
+	// Seconds since the prices were downloaded.
+	PricesAge int64 `json:"pricesAgeSeconds"`
 }
 
 func main() {
@@ -69,7 +71,7 @@ func main() {
 	// Prices and items load in the background so the listener starts at once. A failed preload
 	// is retried by the first request, which then answers 503 if the sources are still down.
 	go func() {
-		if err := loadReference(false); err != nil {
+		if _, err := loadReference(false); err != nil {
 			log.Printf("preload of prices and items failed: %v", err)
 		}
 	}()
@@ -100,7 +102,8 @@ func networthHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := loadReference(in.force); err != nil {
+	pricesAge, err := loadReference(in.force)
+	if err != nil {
 		log.Printf("prices or items unavailable: %v", err)
 		http.Error(w, "item prices are not available yet, try again shortly", http.StatusServiceUnavailable)
 		return
@@ -119,6 +122,7 @@ func networthHandler(w http.ResponseWriter, r *http.Request) {
 		Unsoulbound: normal.UnsoulboundNetworth,
 		NonCosmetic: nonCosmetic.Networth,
 		Types:       make(map[string]typeOut, len(normal.Types)),
+		PricesAge:   int64(pricesAge.Seconds()),
 	}
 	for category, total := range normal.Types {
 		// Sorted after stacking: stacking can raise a group's price above single items before it.
@@ -126,9 +130,6 @@ func networthHandler(w http.ResponseWriter, r *http.Request) {
 		sort.SliceStable(items, func(i, j int) bool {
 			return items[i].Price > items[j].Price
 		})
-		if len(items) > maxItemsPerType {
-			items = items[:maxItemsPerType]
-		}
 		list := make([]itemOut, 0, len(items))
 		for _, item := range items {
 			list = append(list, itemOut{Name: item.Name, Price: item.Price, Count: item.Count})
@@ -141,16 +142,32 @@ func networthHandler(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// loadReference loads item prices and the Hypixel item list. With force they are refetched
-// from their sources; otherwise the cached copies are used when fresh enough.
-func loadReference(force bool) error {
-	if _, err := networth.GetPrices(!force, 0, 0); err != nil {
-		return err
+// loadReference loads item prices and the Hypixel item list and returns the age of the prices.
+// With force, or when they are older than maxPriceAge, they are refetched. The library answers
+// with its old copy if a refetch fails, which the returned age makes visible.
+func loadReference(force bool) (time.Duration, error) {
+	prices, err := networth.GetPrices(!force, 0, 0)
+	if err != nil {
+		return 0, err
+	}
+	if !force && priceAge(prices) > maxPriceAge {
+		if prices, err = networth.GetPrices(false, 0, 0); err != nil {
+			return 0, err
+		}
 	}
 	if _, err := networth.GetItems(!force, 0, 0); err != nil {
-		return err
+		return 0, err
 	}
-	return nil
+	return priceAge(prices), nil
+}
+
+// priceAge reads the download time the library stores under "lastUpdated".
+func priceAge(prices map[string]float64) time.Duration {
+	updated, ok := prices["lastUpdated"]
+	if !ok {
+		return 0
+	}
+	return time.Since(time.Unix(int64(updated), 0))
 }
 
 func parseRequest(body io.Reader) (input, error) {

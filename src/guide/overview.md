@@ -5,7 +5,7 @@ Profile (take `player`, `profile`, `force`):
 - gear [section: armor|equipment|weapons|wardrobe]
 - accessories [section: owned|missing|duplicates]
 - pets
-- inventory [section: inventory|enderchest|backpacks|vault|sacks|potions|fishing|quiver]
+- inventory [section: inventory|enderchest|backpacks|vault|sacks|potions|fishing|quiver|worn|wardrobe|accessories|other]
 - collections [section: farming|mining|combat|foraging|fishing|rift]
 - minions, slayers
 - dungeons [section: floors|master]

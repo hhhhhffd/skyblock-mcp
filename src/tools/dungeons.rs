@@ -15,7 +15,12 @@ use crate::{
 const FLOORS: std::ops::RangeInclusive<usize> = 1..=7;
 
 pub async fn run(app: &App, args: &SectionArgs) -> Result<String> {
-    let section = match args.section.as_deref() {
+    let wanted = args
+        .section
+        .as_deref()
+        .map(|s| s.trim().to_lowercase())
+        .filter(|s| !s.is_empty());
+    let section = match wanted.as_deref() {
         None => None,
         Some("floors") => Some(("catacombs", "F")),
         Some("master") => Some(("master_catacombs", "M")),
