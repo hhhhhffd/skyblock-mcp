@@ -55,6 +55,8 @@ impl<T> Cache<T> {
                 return Ok(value.clone());
             }
         }
+        // Freed first: two copies of a large value at once would double the memory held.
+        *entry = None;
         let value = Arc::new(fetch().await?);
         *entry = Some((Instant::now(), value.clone()));
         Ok(value)
