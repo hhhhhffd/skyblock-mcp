@@ -1,6 +1,6 @@
-//! Profile summary: level, money, fairy souls, skill average, magical power and profiles.
+//! Profile summary: level, money, fairy souls, skill average, magical power, profiles and buffs.
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use serde_json::Value;
 
 use crate::{
@@ -8,7 +8,7 @@ use crate::{
     args::PlayerArgs,
     format::{finish, num, title},
     profile::Profile,
-    tools::skills,
+    tools::{buffs, calendar::now_secs, skills},
 };
 
 /// SkyBlock level is XP divided by this, with no cap.
@@ -57,7 +57,8 @@ pub async fn run(app: &App, args: &PlayerArgs) -> Result<String> {
         None => "no data".to_string(),
     };
 
-    let lines = vec![
+    let now_ms = u64::try_from(now_secs()?).context("system clock is before 1970")? * 1000;
+    let mut lines = vec![
         profile.header(),
         skyblock_level(member),
         format!("Purse {purse}, {bank}"),
@@ -67,6 +68,7 @@ pub async fn run(app: &App, args: &PlayerArgs) -> Result<String> {
         format!("Profiles: {}", profile.all_names().join(", ")),
         format!("First join {first_join}"),
     ];
+    lines.extend(buffs::lines(member, now_ms));
     Ok(finish(lines))
 }
 

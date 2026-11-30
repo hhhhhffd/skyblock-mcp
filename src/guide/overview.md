@@ -1,6 +1,6 @@
 # Tools
 Profile (take `player`, `profile`, `force`):
-- overview: summary and profile list. Start here.
+- overview: summary, profile list and active buffs (cookie, God Potion, mixins). Start here.
 - skills [section: mining|farming|fishing]
 - gear [section: armor|equipment|weapons|wardrobe; or query, quality, floor; query #ref for one item]
 - accessories [section: owned|missing|duplicates]
