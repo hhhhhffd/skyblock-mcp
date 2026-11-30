@@ -129,6 +129,22 @@ impl Storage {
             .iter()
             .filter(|c| c.group == "backpacks" && c.label == wanted)
             .collect();
+        let numbered = wanted
+            .strip_prefix("backpack ")
+            .is_some_and(|number| number.parse::<u32>().is_ok());
+        if one.is_empty() && numbered {
+            let backpacks: Vec<&Container> = self
+                .containers
+                .iter()
+                .filter(|c| c.group == "backpacks")
+                .collect();
+            // Without the inventory API there is no list of backpacks to check against.
+            if backpacks.iter().all(|c| c.entries.is_none()) {
+                return Ok((wanted.to_string(), backpacks));
+            }
+            let labels: Vec<&str> = backpacks.iter().map(|c| c.label.as_str()).collect();
+            bail!("no {wanted} on this profile, it has: {}", labels.join(", "));
+        }
         if one.is_empty() {
             bail!(
                 "unknown inventory section '{section}', use one of: {}, or one backpack as 'backpack 3'",
@@ -505,6 +521,27 @@ mod tests {
             "Grand Exp Bottle [GRAND_EXP_BOTTLE] x129: backpack 10 (128), ender chest (1)"
         );
         assert_eq!(stacks[1].name, "Other");
+    }
+
+    #[test]
+    fn tells_a_missing_backpack_from_an_unknown_section() {
+        let storage = |entries| Storage {
+            containers: vec![Container {
+                group: "backpacks",
+                label: "backpack 3".into(),
+                entries,
+            }],
+        };
+        let error =
+            |storage: &Storage, section| storage.section(section).err().unwrap().to_string();
+        let owned = storage(Some(Vec::new()));
+        assert!(owned.section("backpack 3").is_ok());
+        assert_eq!(
+            error(&owned, "backpack 99"),
+            "no backpack 99 on this profile, it has: backpack 3"
+        );
+        assert!(error(&owned, "pocket").starts_with("unknown inventory section"));
+        assert!(storage(None).section("backpack 99").is_ok());
     }
 
     #[test]
