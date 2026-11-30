@@ -185,7 +185,7 @@ impl SkyblockServer {
     }
 
     #[tool(
-        description = "Watches, checked every 50 seconds and delivered as events to the server's webhook. action: create, list or cancel (id). kind: bazaar (instasell price or instabuy price with amount), auction (a BIN at or below max_price, same name rules as auctions), forge (processes ready, any or all), event (a calendar event minutes_before its start), my_auctions (a sale of the player's auctions). One-shot unless repeat is true. At most 20 watches. Creating needs EVENTS_SECRET_PATH set on the server."
+        description = "Watches, checked every 50 seconds and delivered as events to the server's webhook. action: create, list or cancel (id). kind: bazaar (instasell price or instabuy price with amount), auction (a BIN at or below max_price, same name rules as auctions), forge (processes ready, any or all), event (a calendar event minutes_before its start), my_auctions (a sale of the player's auctions). One-shot unless repeat is true. At most 20 watches. Creating needs the server to deliver events: EVENTS_SECRET_PATH (SSE) or WEBHOOK_MODE=discord."
     )]
     async fn watch(&self, Parameters(args): Parameters<WatchArgs>) -> CallToolResult {
         respond(tools::watch::run(&self.app, &args).await)

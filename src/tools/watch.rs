@@ -7,6 +7,7 @@ use anyhow::{Context, Result, bail};
 use crate::{
     App,
     args::{AuctionArgs, WatchArgs, check_text, latin},
+    config::Webhook,
     format::{check_length, finish},
     profile::Profile,
     tools::{
@@ -104,10 +105,15 @@ async fn create(app: &Arc<App>, args: &WatchArgs, now: i64) -> Result<String> {
     let mut allowed = kind_args(kind)?.to_vec();
     allowed.extend(["repeat", "expires_hours"]);
     reject(args, &format!("a {kind} watch"), &allowed)?;
-    if app.config.events_secret.is_none() {
+    if matches!(
+        app.config.webhook,
+        Webhook::Sse {
+            events_secret: None
+        }
+    ) {
         bail!(
-            "watch create needs EVENTS_SECRET_PATH set on the server: events are delivered to \
-             its webhook, which is only served when it is set"
+            "watch create needs the server to deliver events: EVENTS_SECRET_PATH (the SSE \
+             webhook) or WEBHOOK_MODE=discord must be set"
         );
     }
     let hours = args.expires_hours.unwrap_or(DEFAULT_HOURS);

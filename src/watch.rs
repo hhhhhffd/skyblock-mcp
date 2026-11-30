@@ -1,5 +1,6 @@
 //! Watches: conditions checked in the background, once a minute. Each firing becomes an event that
-//! is kept in DATA_DIR and delivered over SSE. Network failures leave a watch as it was.
+//! is kept in DATA_DIR and delivered over SSE or to a Discord webhook. Network failures leave a
+//! watch as it was.
 
 use std::{
     collections::{BTreeMap, HashMap, HashSet, VecDeque},
@@ -188,6 +189,15 @@ struct State {
     next_watch_id: u64,
     events: VecDeque<Event>,
     next_event_id: u64,
+    /// Discord delivery: the id of the last event delivered or rejected. `None` while Discord
+    /// delivery is off.
+    #[serde(default)]
+    discord_delivered: Option<u64>,
+}
+
+/// The events after the Discord cursor; without a cursor, the events after the last one.
+fn discord_cursor(state: &State) -> u64 {
+    state.discord_delivered.unwrap_or(state.next_event_id - 1)
 }
 
 /// The watches and the events they produced, persisted in DATA_DIR. Every change is written to
@@ -233,6 +243,7 @@ impl Watches {
                 next_watch_id,
                 events: saved.events,
                 next_event_id,
+                discord_delivered: saved.discord_delivered,
             }),
             notify: Arc::new(Notify::new()),
             shutdown: CancellationToken::new(),
@@ -343,6 +354,45 @@ impl Watches {
     /// The oldest retained event with an id above `after`.
     fn event_after(&self, after: u64) -> Option<Event> {
         self.lock().events.iter().find(|e| e.id > after).cloned()
+    }
+
+    /// Turns Discord delivery on or off for the mode the server runs in. Turning it on starts after
+    /// the events already saved, so that old events are not sent to a channel. Turning it off
+    /// forgets the cursor, so turning it on again starts after the events saved then.
+    pub fn sync_discord(&self, enabled: bool) -> Result<()> {
+        self.mutate(|state| {
+            state.discord_delivered = match (enabled, state.discord_delivered) {
+                (true, Some(delivered)) => Some(delivered),
+                (true, None) => Some(state.next_event_id - 1),
+                (false, _) => None,
+            };
+            Ok(())
+        })
+    }
+
+    /// The oldest event not delivered to Discord, waiting for one. `None` at shutdown.
+    pub async fn next_for_discord(&self) -> Option<Event> {
+        loop {
+            // Registered before the lookup, so an event added in between wakes this wait.
+            let notify = self.notify.clone();
+            let added = notify.notified();
+            let cursor = discord_cursor(&self.lock());
+            if let Some(event) = self.event_after(cursor) {
+                return Some(event);
+            }
+            tokio::select! {
+                () = added => {}
+                () = self.shutdown.cancelled() => return None,
+            }
+        }
+    }
+
+    /// Records that the event `id` no longer waits for Discord, and saves it.
+    pub fn mark_discord_delivered(&self, id: u64) -> Result<()> {
+        self.mutate(|state| {
+            state.discord_delivered = Some(id);
+            Ok(())
+        })
     }
 }
 
@@ -1403,6 +1453,57 @@ mod tests {
 
         hub.shutdown.cancel();
         assert!(next_event(&hub, 3).await.is_none());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn discord_starts_after_the_saved_events_and_keeps_its_place_across_a_restart() {
+        let dir = scratch_dir("discord");
+        let hub = Watches::load(dir.clone()).unwrap();
+        let id = hub.add(NOW, event_watch(true)).unwrap();
+        hub.finish(event_watch_with(id, true), &["old".into()], NOW)
+            .unwrap();
+        hub.sync_discord(true).unwrap();
+        hub.finish(event_watch_with(id, true), &["new".into()], NOW)
+            .unwrap();
+        assert_eq!(hub.next_for_discord().await.unwrap().text, "new");
+        hub.mark_discord_delivered(2).unwrap();
+        drop(hub);
+
+        let hub = Watches::load(dir.clone()).unwrap();
+        hub.shutdown.cancel();
+        assert!(hub.next_for_discord().await.is_none());
+        hub.sync_discord(true).unwrap();
+        assert_eq!(hub.lock().discord_delivered, Some(2));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn an_undelivered_event_survives_a_restart() {
+        let dir = scratch_dir("discord-pending");
+        let hub = Watches::load(dir.clone()).unwrap();
+        hub.sync_discord(true).unwrap();
+        let id = hub.add(NOW, event_watch(true)).unwrap();
+        hub.finish(event_watch_with(id, true), &["pending".into()], NOW)
+            .unwrap();
+        drop(hub);
+
+        let hub = Watches::load(dir.clone()).unwrap();
+        assert_eq!(hub.next_for_discord().await.unwrap().text, "pending");
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_state_file_without_discord_progress_loads() {
+        let dir = scratch_dir("discord-legacy");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join(STATE_FILE),
+            br#"{"watches":[],"next_watch_id":1,"events":[],"next_event_id":1}"#,
+        )
+        .unwrap();
+        let hub = Watches::load(dir.clone()).unwrap();
+        assert_eq!(hub.lock().discord_delivered, None);
         let _ = fs::remove_dir_all(dir);
     }
 }

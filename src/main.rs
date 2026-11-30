@@ -1,6 +1,7 @@
 mod args;
 mod cache;
 mod config;
+mod discord;
 mod format;
 mod html;
 mod hypixel;
@@ -16,6 +17,7 @@ use std::{sync::Arc, time::Duration};
 
 use anyhow::{Context, Result};
 use axum::{Router, extract::Query, http::HeaderMap, response::Redirect, routing::get};
+use config::Webhook;
 use rmcp::transport::streamable_http_server::{
     StreamableHttpServerConfig, StreamableHttpService, session::local::LocalSessionManager,
 };
@@ -79,6 +81,16 @@ async fn serve() -> Result<()> {
         config,
     });
     tokio::spawn(watch::run(app.clone()));
+    let discord_url = match &app.config.webhook {
+        Webhook::Discord(url) => Some(url.clone()),
+        Webhook::Sse { .. } => None,
+    };
+    app.watches
+        .sync_discord(discord_url.is_some())
+        .context("cannot save watch state")?;
+    if let Some(url) = discord_url {
+        tokio::spawn(discord::run(app.watches.clone(), app.http.clone(), url));
+    }
 
     // Stateless: restarts do not break connected clients.
     let mut mcp_config = StreamableHttpServerConfig::default()
@@ -98,7 +110,10 @@ async fn serve() -> Result<()> {
     // A wrong path is redirected to the player's public stats page instead of answering 404.
     let stats_url = format!("https://sky.shiiyu.moe/stats/{}", app.config.ign);
     let mut router = Router::new().nest_service(&format!("/{}/mcp", app.config.secret), mcp);
-    if let Some(events_secret) = &app.config.events_secret {
+    if let Webhook::Sse {
+        events_secret: Some(events_secret),
+    } = &app.config.webhook
+    {
         let watches_app = app.clone();
         router = router.route(
             &format!("/{events_secret}/webhook"),
