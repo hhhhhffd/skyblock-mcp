@@ -15,7 +15,7 @@ use crate::{
     format::{finish, finish_up_to, matches, paged, paged_up_to, title, trim},
     inventory::{
         GEM_LINE, Item, backpack_label, decode_container, enchant_name, floor_name, floor_tier,
-        without_stars,
+        starred,
     },
     profile::Profile,
     tools::{item::names, pets},
@@ -558,15 +558,11 @@ fn rows_that_fit(rows: &[String], budget: usize) -> usize {
         .count()
 }
 
-/// `Name [RARITY]`, without the star glyphs, which the upgrade state shows as a count.
+/// `Name [RARITY]`; the stars are in the upgrade state.
 fn label(item: &Item) -> String {
-    let name = if item.stars > 0 {
-        without_stars(name_of(item))
-    } else {
-        name_of(item).to_string()
-    };
+    let name = name_of(item);
     if item.rarity.is_empty() {
-        name
+        name.to_string()
     } else {
         format!("{name} [{}]", item.rarity)
     }
@@ -811,11 +807,7 @@ fn same_state(a: &Item, b: &Item) -> bool {
 
 /// `Name ★5 recomb #ref`, with only the upgrades the piece has.
 fn tag(item: &Item) -> String {
-    let mut text = if item.stars > 0 {
-        format!("{} ★{}", without_stars(name_of(item)), item.stars)
-    } else {
-        name_of(item).to_string()
-    };
+    let mut text = starred(name_of(item), item.stars);
     if item.recombobulated {
         text.push_str(" recomb");
     }
@@ -1025,7 +1017,7 @@ mod tests {
     #[test]
     fn describes_state_rarity_and_top_enchantments() {
         let item = Item {
-            name: "Heroic Hyperion ✪✪".into(),
+            name: "Heroic Hyperion".into(),
             rarity: "LEGENDARY".into(),
             stars: 2,
             reforge: Some("Heroic".into()),

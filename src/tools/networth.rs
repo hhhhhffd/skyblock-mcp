@@ -290,6 +290,8 @@ fn merge(items: &[&Value]) -> Vec<Row> {
     let mut seen: HashMap<(String, i64), usize> = HashMap::new();
     for item in items {
         let name = strip_codes(item["name"].as_str().unwrap_or("?"));
+        // Removed codes can leave double spaces before the star count.
+        let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
         let count = item["count"].as_u64().unwrap_or(1).max(1);
         let price = item["price"].as_f64();
         let unit = price.map_or(-1, |p| (p / count as f64).round() as i64);

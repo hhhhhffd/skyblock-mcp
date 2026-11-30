@@ -63,9 +63,9 @@ func TestLabelMarksFraggedAndHighStars(t *testing.T) {
 		want string
 	}{
 		{"Bonzo's Staff", item("STARRED_BONZO_STAFF", nil), "Bonzo's Staff (fragged)"},
-		{"Hellfire Rod ✪✪✪✪✪", item("HELLFIRE_ROD", int32(8)), "Hellfire Rod ✪✪✪✪✪ (stars 8)"},
-		{"Hyperion ✪✪✪✪✪➌", item("HYPERION", int32(8)), "Hyperion ✪✪✪✪✪➌"},
-		{"Hyperion ✪✪✪✪✪", item("HYPERION", int32(5)), "Hyperion ✪✪✪✪✪"},
+		{"Hellfire Rod ✪✪✪✪✪", item("HELLFIRE_ROD", int32(8)), "Hellfire Rod ★8"},
+		{"Hyperion ✪✪✪✪✪➌", item("HYPERION", int32(8)), "Hyperion ★8"},
+		{"Hyperion ✪✪✪✪✪", item("HYPERION", int32(5)), "Hyperion ★5"},
 		{"Wheat", nil, "Wheat"},
 	}
 	for _, c := range cases {

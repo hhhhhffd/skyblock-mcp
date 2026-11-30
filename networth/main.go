@@ -31,9 +31,8 @@ const (
 	// How long a request waits for fresh prices before using the copy in hand. The caller gives
 	// up after 30 seconds, while a failing source takes the library up to a minute.
 	refreshWait = 10 * time.Second
-	// Stars the name can show as glyphs, and the numbers of master stars.
-	glyphStars  = 5
-	masterStars = "➊➋➌➍➎"
+	// Glyphs of dungeon stars and the numbers of master stars.
+	starGlyphs = "✪➊➋➌➍➎"
 )
 
 type request struct {
@@ -154,8 +153,8 @@ func networthHandler(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// label adds to an item name the marks that icons and colors alone carry in game: fragged dungeon
-// items, and stars past the fifth that have no master star number. The server marks them likewise.
+// label marks an item name as the server does: fragged dungeon items, which an icon alone tells
+// in game, and stars written as a count in place of their glyphs.
 func label(name string, item *skycrypttypes.Item) string {
 	if item == nil || item.Tag == nil || item.Tag.ExtraAttributes == nil {
 		return name
@@ -165,10 +164,16 @@ func label(name string, item *skycrypttypes.Item) string {
 		name += " (fragged)"
 	}
 	stars := max(number(attributes.UpgradeLevel), number(attributes.DungeonItemLevel))
-	if stars > glyphStars && !strings.ContainsAny(name, masterStars) {
-		name += fmt.Sprintf(" (stars %d)", stars)
+	if stars == 0 {
+		return name
 	}
-	return name
+	name = strings.Map(func(r rune) rune {
+		if strings.ContainsRune(starGlyphs, r) {
+			return -1
+		}
+		return r
+	}, name)
+	return fmt.Sprintf("%s ★%d", strings.Join(strings.Fields(name), " "), stars)
 }
 
 // number reads a star count, which the data holds as any integer type; 0 when absent.

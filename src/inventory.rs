@@ -30,7 +30,8 @@ const RARITIES: [&str; 11] = [
 pub struct Item {
     /// SkyBlock item id (`ExtraAttributes.id`); empty for vanilla items.
     pub id: String,
-    /// Display name without color codes (includes reforge prefix and stars).
+    /// Display name without color codes: includes the reforge prefix, but not the stars, which
+    /// `starred` adds.
     pub name: String,
     pub count: u32,
     /// From the last lore line, e.g. `LEGENDARY`; empty when unknown.
@@ -86,8 +87,6 @@ const NAMED_ULTIMATE: [&str; 2] = ["ultimate_jerry", "ultimate_wise"];
 
 /// Glyphs of dungeon stars and the numbers of master stars.
 const STAR_GLYPHS: [char; 6] = ['✪', '➊', '➋', '➌', '➍', '➎'];
-/// Stars the name can show as glyphs; higher ones differ only by color, which is removed.
-const GLYPH_STARS: u32 = 5;
 
 /// The name the game shows for an enchantment id.
 pub fn enchant_name(id: &str) -> String {
@@ -140,16 +139,20 @@ pub fn game_term(term: &str) -> String {
     }
 }
 
-/// An item name without star glyphs and the star note, for answers that print the star count.
+/// An item name without star glyphs, for an item whose star count is known.
 pub fn without_stars(name: &str) -> String {
-    let name = match name.split_once(" (stars ") {
-        Some((head, rest)) => format!("{head}{}", rest.split_once(')').map_or("", |r| r.1)),
-        None => name.to_string(),
-    };
     name.replace(STAR_GLYPHS, "")
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+/// `Hyperion ★8`, the one way answers write stars.
+pub fn starred(name: &str, stars: u32) -> String {
+    match stars {
+        0 => name.to_string(),
+        _ => format!("{name} ★{stars}"),
+    }
 }
 
 /// How an item's stat block starts the line of its gemstone slots.
@@ -303,9 +306,8 @@ fn item(slot: &Nbt) -> Option<Item> {
         name.push_str(" (fragged)");
     }
     let stars = positive("upgrade_level").max(positive("dungeon_item_level"));
-    // Master stars have their own numbers; other stars past the fifth show as color alone.
-    if stars > GLYPH_STARS && !name.contains(&STAR_GLYPHS[1..]) {
-        name.push_str(&format!(" (stars {stars})"));
+    if stars > 0 {
+        name = without_stars(&name);
     }
     Some(Item {
         id,
@@ -463,11 +465,9 @@ mod tests {
     }
 
     #[test]
-    fn strips_star_marks_but_keeps_other_notes() {
-        assert_eq!(
-            without_stars("Hellfire Rod ✪✪✪✪✪ (stars 8)"),
-            "Hellfire Rod"
-        );
+    fn writes_stars_one_way_and_keeps_other_notes() {
+        assert_eq!(starred("Hellfire Rod", 8), "Hellfire Rod ★8");
+        assert_eq!(starred("Hellfire Rod", 0), "Hellfire Rod");
         assert_eq!(
             without_stars("Hyperion ✪✪✪✪✪➌ (fragged)"),
             "Hyperion (fragged)"
@@ -546,7 +546,7 @@ mod tests {
         assert_eq!(items.len(), 1);
         let item = &items[0];
         assert_eq!(item.id, "HYPERION");
-        assert_eq!(item.name, "Heroic Hyperion ✪");
+        assert_eq!(item.name, "Heroic Hyperion");
         assert_eq!(item.rarity, "LEGENDARY");
         assert_eq!(item.stars, 5);
         assert_eq!(item.reforge.as_deref(), Some("Heroic"));

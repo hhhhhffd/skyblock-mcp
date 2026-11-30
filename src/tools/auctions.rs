@@ -15,7 +15,9 @@ use crate::{
     args::{AuctionArgs, check_text, latin, limit},
     cache::Cache,
     format::{check_length, finish, matches, num, paged, squash, title},
-    inventory::{self, Item, enchant_name, floor_name, floor_tier, game_term},
+    inventory::{
+        self, Item, enchant_name, floor_name, floor_tier, game_term, starred, without_stars,
+    },
     tools::slang::{self, Market},
 };
 
@@ -42,6 +44,7 @@ const RARITIES: [&str; 9] = [
 
 #[derive(Debug, Default)]
 pub struct Listing {
+    /// Without star glyphs when the item data gives the stars.
     name: String,
     tier: String,
     pub price: f64,
@@ -195,6 +198,9 @@ fn parse(page: &Value) -> Vec<Listing> {
                     listing.name.push_str(" (fragged)");
                 }
                 listing.stars = item.stars;
+                if item.stars > 0 {
+                    listing.name = without_stars(&listing.name);
+                }
                 listing.upgrades = upgrades(&item);
                 listing.quality = item.quality;
                 listing.floor_tier = item.floor_tier;
@@ -489,12 +495,10 @@ pub fn cheapest<'a>(
 /// A listing as a watch reports it: name, price and the command that opens it in game.
 pub fn announce(listing: &Listing) -> String {
     let price = num(listing.price);
+    let name = starred(&listing.name, listing.stars);
     match listing.uuid {
-        Some(uuid) => format!(
-            "{} for {price} coins, /viewauction {uuid:032x}",
-            listing.name
-        ),
-        None => format!("{} for {price} coins", listing.name),
+        Some(uuid) => format!("{name} for {price} coins, /viewauction {uuid:032x}"),
+        None => format!("{name} for {price} coins"),
     }
 }
 
@@ -529,7 +533,7 @@ fn render(listings: &[Listing], args: &AuctionArgs, query: &str, now: u64) -> Op
         "{} BIN match(es){rarity}, lowest {} ({})",
         found.len(),
         num(lowest.price),
-        lowest.name
+        starred(&lowest.name, lowest.stars)
     )];
     let rows: Vec<String> = found.iter().map(|l| row(l, &wanted, now)).collect();
     paged(&mut lines, &rows, args.offset, limit(args.limit, 10));
@@ -557,10 +561,8 @@ fn common_upgrades(listings: &[&Listing]) -> String {
 }
 
 fn row(listing: &Listing, wanted: &[&str], now: u64) -> String {
-    let mut line = format!("{} | {} {}", num(listing.price), listing.name, listing.tier);
-    if listing.stars > 0 {
-        line.push_str(&format!(" | stars {}", listing.stars));
-    }
+    let name = starred(&listing.name, listing.stars);
+    let mut line = format!("{} | {name} {}", num(listing.price), listing.tier);
     let mut dungeon = Vec::new();
     if let Some(quality) = listing.quality {
         dungeon.push(format!("q {quality}/50"));
@@ -789,7 +791,10 @@ mod tests {
         query.min_stars = Some(5);
         let out = render(&listings, &query, "aspect_of_the_void", 0).unwrap();
         assert!(out.starts_with("1 BIN match(es), lowest 2"), "{out}");
-        assert!(out.contains("stars 5 | ether transmission, Sharpness 1"));
+        assert!(
+            out.contains("Warped Aspect of the Void ★5  | ether transmission, Sharpness 1"),
+            "{out}"
+        );
         assert_eq!(duration(100_000_000), "1d 3h");
     }
 

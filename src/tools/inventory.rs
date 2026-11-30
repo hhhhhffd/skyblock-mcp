@@ -9,7 +9,9 @@ use crate::{
     App,
     args::{SectionArgs, limit},
     format::{finish, matches, num, paged, title},
-    inventory::{Item, backpack_label, decode_container, decode_tool, enchant_name, game_term},
+    inventory::{
+        Item, backpack_label, decode_container, decode_tool, enchant_name, game_term, starred,
+    },
     profile::Profile,
     tools::item::names,
 };
@@ -336,7 +338,7 @@ fn display_name(item: &Item) -> String {
     } else if name.is_empty() {
         item.id.clone()
     } else {
-        name.to_string()
+        starred(name, item.stars)
     }
 }
 

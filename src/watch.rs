@@ -29,6 +29,7 @@ use crate::{
     App,
     args::AuctionArgs,
     format::num,
+    inventory::{self, starred, without_stars},
     tools::{
         auctions,
         bazaar::{self, Side},
@@ -778,7 +779,8 @@ fn apply_sales(
         .collect::<Result<HashSet<String>>>()?;
     for auction in auctions {
         let uuid = auction["uuid"].as_str().context("auction without uuid")?;
-        let item = auction["item_name"].as_str().unwrap_or("item");
+        let item = lot_name(auction);
+        let item = item.as_str();
         let price = auction["highest_bid_amount"].as_f64().unwrap_or(0.0);
         let ended = auction["end"].as_i64().context("auction without end")? <= now_ms;
         let has_bids = auction["bids"]
@@ -823,6 +825,23 @@ fn apply_sales(
     watch.listed = listed;
     watch.synced = true;
     Ok(fired)
+}
+
+/// The item of a player's auction, with its stars written as everywhere else.
+fn lot_name(auction: &Value) -> String {
+    let name = auction["item_name"].as_str().unwrap_or("item");
+    // The name alone still tells the lot apart when its item data cannot be read.
+    let item = match inventory::decode_container(&auction["item_bytes"]) {
+        Ok(items) => items.and_then(|items| items.into_iter().next()),
+        Err(error) => {
+            tracing::warn!(error = format!("{error:#}"), "auction item data not read");
+            None
+        }
+    };
+    match item {
+        Some(item) if item.stars > 0 => starred(&without_stars(name), item.stars),
+        _ => name.to_string(),
+    }
 }
 
 /// Records a sale once. Before the first check (`initial`) it is recorded silently.
