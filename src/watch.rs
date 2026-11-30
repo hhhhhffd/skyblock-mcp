@@ -99,11 +99,15 @@ pub enum Target {
     },
     /// Fires when a BIN listing matching `args` costs `max_price` or less.
     Auction { args: AuctionArgs, max_price: f64 },
-    /// Fires for forge processes that become ready: each one, or once all of them are.
+    /// Fires `minutes_before` minutes before forge processes become ready: for each one, or once
+    /// for all of them.
     Forge {
         player: String,
         profile: String,
         all: bool,
+        /// Absent from watches saved before leads existed: they fire when ready.
+        #[serde(default)]
+        minutes_before: i64,
     },
     /// Fires `minutes_before` minutes before each occurrence of the calendar event.
     Event { name: String, minutes_before: i64 },
@@ -138,11 +142,15 @@ impl Target {
             Target::Auction { args, max_price } => {
                 format!("auction {}: BIN at most {max_price}", args.query)
             }
-            Target::Forge { all, .. } => {
-                if *all {
-                    "forge: all processes ready".to_string()
-                } else {
-                    "forge: any process ready".to_string()
+            Target::Forge {
+                all,
+                minutes_before,
+                ..
+            } => {
+                let which = if *all { "all processes" } else { "any process" };
+                match minutes_before {
+                    0 => format!("forge: {which} ready"),
+                    _ => format!("forge: {minutes_before} min before {which} ready"),
                 }
             }
             Target::Event {
@@ -572,7 +580,12 @@ pub async fn check(app: &Arc<App>, tick: &Tick, watch: &mut Watch, now: i64) -> 
             player,
             profile,
             all,
-        } => check_forge(app, tick, watch, player, profile, *all, now).await,
+            minutes_before,
+        } => {
+            let member = forge_member(app, tick, player, profile).await?;
+            let processes = forge::processes(app, &member).await?;
+            forge_update(watch, *all, *minutes_before * 60, &processes, now)
+        }
         Target::Event {
             name,
             minutes_before,
@@ -666,26 +679,19 @@ async fn forge_member(app: &App, tick: &Tick, player: &str, profile: &str) -> Re
         .context("the profile of this watch no longer exists")
 }
 
-async fn check_forge(
-    app: &Arc<App>,
-    tick: &Tick,
+/// The forge processes that are ready within `lead` seconds of `now`. Each one fires once
+/// (`any`), or the whole set fires once (`all`).
+fn forge_update(
     watch: &mut Watch,
-    player: &str,
-    profile: &str,
     all: bool,
+    lead: i64,
+    processes: &[Process],
     now: i64,
 ) -> Result<Checked> {
-    let member = forge_member(app, tick, player, profile).await?;
-    let processes = forge::processes(app, &member).await?;
-    forge_update(watch, all, &processes, now)
-}
-
-/// The forge processes that are ready at `now`. Each one fires once (`any`), or the whole set
-/// fires once (`all`).
-fn forge_update(watch: &mut Watch, all: bool, processes: &[Process], now: i64) -> Result<Checked> {
     let total = processes.len();
-    let ready = |process: &Process| matches!(process.ready, Ok(at) if at <= now);
-    let ready_count = processes.iter().filter(|p| ready(p)).count();
+    let ready_by = |process: &Process, time| matches!(process.ready, Ok(at) if at <= time);
+    let ready_count = processes.iter().filter(|p| ready_by(p, now)).count();
+    let due = |process: &Process| ready_by(process, now + lead);
     let key = |process: &Process| format!("{}/{}/{}", process.forge, process.slot, process.started);
     let summary = format!("{ready_count} of {total} forge processes ready");
     if all {
@@ -696,14 +702,18 @@ fn forge_update(watch: &mut Watch, all: bool, processes: &[Process], now: i64) -
         // Fires once the whole set is ready, and only if a process is in it that no earlier firing
         // covered: processes collected since then must not make it fire again.
         let fresh = processes.iter().any(|p| !watch.seen.contains(&key(p)));
-        let fired = if total > 0 && ready_count == total && fresh {
+        let fired = if total > 0 && processes.iter().all(due) && fresh {
             for process in processes {
                 let known = key(process);
                 if !watch.seen.contains(&known) {
                     remember(&mut watch.seen, known, &HashSet::new());
                 }
             }
-            vec![format!("all {total} forge processes are ready")]
+            let last = processes.iter().filter_map(|p| p.ready.clone().ok()).max();
+            vec![format!(
+                "all {total} forge processes are {}",
+                readiness(last.unwrap_or(now), now)
+            )]
         } else {
             Vec::new()
         };
@@ -711,17 +721,30 @@ fn forge_update(watch: &mut Watch, all: bool, processes: &[Process], now: i64) -
     }
     // A process with an unknown duration is not reported; it is still open for a later check.
     let mut fired = Vec::new();
-    for process in processes.iter().filter(|p| ready(p)) {
+    for process in processes.iter().filter(|p| due(p)) {
         let known = key(process);
         if !watch.seen.contains(&known) {
             remember(&mut watch.seen, known, &HashSet::new());
             fired.push(format!(
-                "{} in {} slot {} is ready",
-                process.item, process.forge, process.slot
+                "{} in {} slot {} is {}",
+                process.item,
+                process.forge,
+                process.slot,
+                readiness(process.ready.clone().unwrap_or(now), now)
             ));
         }
     }
     Ok(Checked { fired, summary })
+}
+
+/// `ready`, or how long until a process due at `at` is, with minutes rounded up so that a check
+/// just inside a lead of 5 minutes says 5.
+fn readiness(at: i64, now: i64) -> String {
+    if at <= now {
+        return "ready".to_string();
+    }
+    let minutes = (at - now + 59) / 60;
+    format!("ready in {} ({})", span(minutes * 60), utc(at))
 }
 
 /// Fires for the next occurrence starting between `LATE` seconds ago and `minutes_before` from now.
@@ -1127,18 +1150,18 @@ mod tests {
     fn any_forge_process_fires_once_when_ready() {
         let mut watch = event_watch(true);
         let processes = [process(1, 0, Ok(100)), process(2, 50, Ok(300))];
-        let first = forge_update(&mut watch, false, &processes, 200).unwrap();
+        let first = forge_update(&mut watch, false, 0, &processes, 200).unwrap();
         assert_eq!(first.fired.len(), 1);
         assert_eq!(first.summary, "1 of 2 forge processes ready");
         assert!(
-            forge_update(&mut watch, false, &processes, 250)
+            forge_update(&mut watch, false, 0, &processes, 250)
                 .unwrap()
                 .fired
                 .is_empty()
         );
         let later = [process(1, 0, Ok(100)), process(2, 50, Ok(300))];
         assert_eq!(
-            forge_update(&mut watch, false, &later, 400)
+            forge_update(&mut watch, false, 0, &later, 400)
                 .unwrap()
                 .fired
                 .len(),
@@ -1147,11 +1170,52 @@ mod tests {
     }
 
     #[test]
+    fn a_forge_lead_announces_a_process_once_before_it_is_ready() {
+        let mut watch = event_watch(true);
+        let processes = [process(1, 0, Ok(1000))];
+        let early = forge_update(&mut watch, false, 300, &processes, 699).unwrap();
+        assert!(early.fired.is_empty());
+        let first = forge_update(&mut watch, false, 300, &processes, 710).unwrap();
+        assert!(
+            first.fired[0].contains("slot 1 is ready in 5m ("),
+            "{:?}",
+            first.fired
+        );
+        assert_eq!(first.summary, "0 of 1 forge processes ready");
+        let ready = forge_update(&mut watch, false, 300, &processes, 1000).unwrap();
+        assert!(ready.fired.is_empty());
+
+        // For the whole set the lead counts from the last process.
+        let mut watch = event_watch(true);
+        let processes = [process(1, 0, Ok(100)), process(2, 50, Ok(1000))];
+        let early = forge_update(&mut watch, true, 300, &processes, 699).unwrap();
+        assert!(early.fired.is_empty());
+        let fired = forge_update(&mut watch, true, 300, &processes, 700).unwrap();
+        assert!(
+            fired.fired[0].starts_with("all 2 forge processes are ready in 5m ("),
+            "{:?}",
+            fired.fired
+        );
+    }
+
+    #[test]
+    fn a_saved_forge_watch_without_a_lead_fires_when_ready() {
+        let saved = r#"{"kind":"forge","player":"p","profile":"q","all":false}"#;
+        assert!(matches!(
+            serde_json::from_str::<Target>(saved).unwrap(),
+            Target::Forge {
+                minutes_before: 0,
+                ..
+            }
+        ));
+    }
+
+    #[test]
     fn all_forge_does_not_fire_again_as_processes_are_collected() {
         let mut watch = event_watch(true);
         let ready = [process(1, 0, Ok(100)), process(2, 50, Ok(150))];
         assert_eq!(
-            forge_update(&mut watch, true, &ready, 200)
+            forge_update(&mut watch, true, 0, &ready, 200)
                 .unwrap()
                 .fired
                 .len(),
@@ -1160,7 +1224,7 @@ mod tests {
         // The first process is collected: the rest is ready, but nothing new became ready.
         let rest = [process(2, 50, Ok(150))];
         assert!(
-            forge_update(&mut watch, true, &rest, 300)
+            forge_update(&mut watch, true, 0, &rest, 300)
                 .unwrap()
                 .fired
                 .is_empty()
@@ -1168,7 +1232,7 @@ mod tests {
         // A new process that becomes ready is a new set and fires.
         let newer = [process(2, 50, Ok(150)), process(3, 250, Ok(260))];
         assert_eq!(
-            forge_update(&mut watch, true, &newer, 300)
+            forge_update(&mut watch, true, 0, &newer, 300)
                 .unwrap()
                 .fired
                 .len(),
@@ -1181,20 +1245,20 @@ mod tests {
         let mut watch = event_watch(true);
         let ready = [process(1, 0, Ok(100)), process(2, 50, Ok(150))];
         assert_eq!(
-            forge_update(&mut watch, true, &ready, 200)
+            forge_update(&mut watch, true, 0, &ready, 200)
                 .unwrap()
                 .fired
                 .len(),
             1
         );
         assert!(
-            forge_update(&mut watch, true, &ready, 210)
+            forge_update(&mut watch, true, 0, &ready, 210)
                 .unwrap()
                 .fired
                 .is_empty()
         );
         let unknown = [process(1, 0, Ok(100)), process(2, 50, Err("no NEU".into()))];
-        assert!(forge_update(&mut watch, true, &unknown, 300).is_err());
+        assert!(forge_update(&mut watch, true, 0, &unknown, 300).is_err());
     }
 
     #[test]

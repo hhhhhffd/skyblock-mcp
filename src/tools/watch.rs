@@ -90,7 +90,7 @@ fn kind_args(kind: &str) -> Result<&'static [&'static str]> {
             "floor",
             "max_price",
         ],
-        "forge" => &["kind", "slots", "player", "profile"],
+        "forge" => &["kind", "slots", "minutes_before", "player", "profile"],
         "event" => &["kind", "event", "minutes_before"],
         "my_auctions" => &["kind", "player"],
         other => bail!("unknown kind '{other}', use bazaar, auction, forge, event or my_auctions"),
@@ -270,22 +270,30 @@ async fn forge_target(app: &Arc<App>, args: &WatchArgs) -> Result<Target> {
         "all" => true,
         other => bail!("slots must be any or all, not '{other}'"),
     };
+    let minutes_before = lead_minutes(args, 0)?;
     let profile =
         Profile::load(app, args.player.as_deref(), args.profile.as_deref(), false).await?;
     Ok(Target::Forge {
         player: profile.player.uuid.clone(),
         profile: profile.id().to_string(),
         all,
+        minutes_before,
     })
+}
+
+/// `minutes_before` of a new watch, or the default of its kind.
+fn lead_minutes(args: &WatchArgs, default: i64) -> Result<i64> {
+    let minutes = args.minutes_before.unwrap_or(default);
+    if !(0..=MAX_MINUTES_BEFORE).contains(&minutes) {
+        bail!("minutes_before must be from 0 to {MAX_MINUTES_BEFORE}");
+    }
+    Ok(minutes)
 }
 
 fn event_target(args: &WatchArgs, now: i64) -> Result<Target> {
     let event = args.event.as_deref().unwrap_or_default();
     check_text("event", event, r#"{"event": "Dark Auction"}"#)?;
-    let minutes_before = args.minutes_before.unwrap_or(DEFAULT_MINUTES_BEFORE);
-    if !(0..=MAX_MINUTES_BEFORE).contains(&minutes_before) {
-        bail!("minutes_before must be from 0 to {MAX_MINUTES_BEFORE}");
-    }
+    let minutes_before = lead_minutes(args, DEFAULT_MINUTES_BEFORE)?;
     let Some(occurrence) = calendar::next_occurrence(event, now) else {
         bail!(
             "unknown event '{event}', use one of: {}",

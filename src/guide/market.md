@@ -16,6 +16,6 @@
 - item: static reference data (id, rarity, NPC sell price).
 - watch: asks for a message when a market or game condition comes true. `kind` bazaar (`min_sell` or
   `max_buy`, `amount` items), auction (`item`, `max_price`, with the same filters as auctions), forge
-  (`slots` any or all), event (calendar event, `minutes_before`), my_auctions (a sale of the owner's
+  (`slots` any or all, `minutes_before` to be told ahead of time), event (calendar event, `minutes_before`), my_auctions (a sale of the owner's
   auctions). A watch fires once unless `repeat` is true; at most 20 are active. `watch list` shows
   them, `watch cancel` with `id` removes one. Creating one needs the server to deliver events (EVENTS_SECRET_PATH, or WEBHOOK_MODE=discord).
