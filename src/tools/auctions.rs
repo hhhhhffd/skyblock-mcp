@@ -22,6 +22,8 @@ use crate::{
 const TTL: Duration = Duration::from_secs(60);
 const PARALLEL_PAGES: usize = 8;
 const MAX_PAGES: u64 = 500;
+/// Marks the gems among a listing's upgrades, so that `with` can ask for "gem ruby".
+const GEM_PREFIX: &str = "gem ";
 /// Upgrades printed per listing besides the ones asked for.
 const UPGRADES_SHOWN: usize = 6;
 /// Upgrades listed when a wanted one is on no listing.
@@ -48,7 +50,7 @@ pub struct Listing {
     /// SkyBlock id, the pet type for pets; empty when the item data cannot be read.
     id: String,
     stars: u32,
-    /// Enchantments and other upgrades, most notable first.
+    /// Enchantments, gems (`gem Fine Ruby`) and other upgrades, most notable first.
     upgrades: Vec<String>,
     /// Auction uuid as 128-bit number, shown as `/viewauction`. Compact: the index holds many
     /// listings.
@@ -211,6 +213,7 @@ fn parse(page: &Value) -> Vec<Listing> {
 /// level.
 fn upgrades(item: &Item) -> Vec<String> {
     let mut all = item.upgrades.clone();
+    all.extend(item.gems.iter().map(|gem| format!("{GEM_PREFIX}{gem}")));
     all.extend(item.reforge.iter().map(|r| format!("{r} reforge")));
     all.extend(held_item(item));
     let (ultimate, normal): (Vec<_>, Vec<_>) = item
@@ -568,9 +571,19 @@ fn row(listing: &Listing, wanted: &[&str], now: u64) -> String {
     if !dungeon.is_empty() {
         line.push_str(&format!(" | {}", dungeon.join(" ")));
     }
+    // Gems are listed apart and in full.
+    let gems: Vec<&str> = listing
+        .upgrades
+        .iter()
+        .filter_map(|u| u.strip_prefix(GEM_PREFIX))
+        .collect();
+    if !gems.is_empty() {
+        line.push_str(&format!(" | gems: {}", gems.join(", ")));
+    }
     let (asked, other): (Vec<&String>, Vec<&String>) = listing
         .upgrades
         .iter()
+        .filter(|u| !u.starts_with(GEM_PREFIX))
         .partition(|u| wanted.iter().any(|w| satisfies(u, w)));
     let hidden = other.len().saturating_sub(UPGRADES_SHOWN);
     let shown: Vec<&str> = asked

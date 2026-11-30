@@ -14,7 +14,8 @@ use crate::{
     args::{GearArgs, limit},
     format::{finish, finish_up_to, matches, paged, paged_up_to, title, trim},
     inventory::{
-        Item, backpack_label, decode_container, enchant_name, floor_name, floor_tier, without_stars,
+        GEM_LINE, Item, backpack_label, decode_container, enchant_name, floor_name, floor_tier,
+        without_stars,
     },
     profile::Profile,
     tools::{item::names, pets},
@@ -675,8 +676,13 @@ fn detail_block(item: &Item, exact: bool) -> Vec<String> {
     if !upgrades.is_empty() {
         lines.push(format!("  upgrades: {}", upgrades.join(", ")));
     }
+    if let Some(slots) = item.gem_slots() {
+        lines.push(format!("  gemstones: {slots}"));
+    }
     if exact {
-        lines.extend(stat_lines(item).map(|line| format!("  {line}")));
+        // The gemstone line of the lore has lost its stones; the slots above name them.
+        let stats = stat_lines(item).filter(|line| !line.trim().starts_with(GEM_LINE));
+        lines.extend(stats.map(|line| format!("  {line}")));
     }
     lines
 }

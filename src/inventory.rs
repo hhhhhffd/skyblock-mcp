@@ -41,8 +41,10 @@ pub struct Item {
     pub stars: u32,
     /// Sorted by level, highest first.
     pub enchantments: Vec<(String, i32)>,
-    /// Applied upgrades besides stars, reforge and enchantments, e.g. `ether transmission`.
+    /// Applied upgrades besides stars, reforge, enchantments and gems, e.g. `ether transmission`.
     pub upgrades: Vec<String>,
+    /// Gemstones in the item's slots, e.g. `Fine Jasper`.
+    pub gems: Vec<String>,
     /// Pet type (e.g. `GOLDEN_DRAGON`) when the item is a pet.
     pub pet_type: Option<String>,
     /// Item a pet holds, by id.
@@ -150,10 +152,32 @@ pub fn without_stars(name: &str) -> String {
         .join(" ")
 }
 
+/// How an item's stat block starts the line of its gemstone slots.
+pub const GEM_LINE: &str = "Gemstones:";
+
 /// Last characters of an item uuid, enough to tell one player's items apart.
 const REF_LENGTH: usize = 8;
 
 impl Item {
+    /// `[Fine Jasper] [empty]`, one per gemstone slot; `None` for an item without slots. The lore
+    /// counts the slots, but shows their stones only as icons, which the cleanup removes.
+    pub fn gem_slots(&self) -> Option<String> {
+        let shown = self
+            .lore
+            .iter()
+            .find_map(|line| line.trim().strip_prefix(GEM_LINE))
+            .map_or(0, |slots| slots.matches('[').count());
+        let empty = shown.saturating_sub(self.gems.len());
+        let slots: Vec<String> = self
+            .gems
+            .iter()
+            .map(String::as_str)
+            .chain(std::iter::repeat_n("empty", empty))
+            .map(|gem| format!("[{gem}]"))
+            .collect();
+        (!slots.is_empty()).then(|| slots.join(" "))
+    }
+
     /// Short handle of this exact item, written `#1a2b3c4d`.
     pub fn short_ref(&self) -> Option<&str> {
         let uuid = self.uuid.as_deref()?;
@@ -291,6 +315,10 @@ fn item(slot: &Nbt) -> Option<Item> {
         recombobulated: positive("rarity_upgrades") > 0,
         reforge: attr("modifier").and_then(text).map(|m| reforge_name(&m)),
         upgrades: upgrades(extra),
+        gems: match attr("gems") {
+            Some(Nbt::Compound(gems)) => gemstones(gems),
+            _ => Vec::new(),
+        },
         pet_type: pet_field("type"),
         held_item: pet_field("heldItem"),
         stars,
@@ -348,13 +376,10 @@ fn upgrades(extra: Option<&Nbt>) -> Vec<String> {
             found.push(title(&value));
         }
     }
-    if let Some(Nbt::Compound(gems)) = attr("gems") {
-        found.extend(gemstones(gems));
-    }
     found
 }
 
-/// `gem Fine Jasper`, one per filled slot. A slot is `JASPER_0`, or a universal one such as
+/// `Fine Jasper`, one per filled slot. A slot is `JASPER_0`, or a universal one such as
 /// `COMBAT_0` whose stone is named by `COMBAT_0_gem`.
 fn gemstones(gems: &HashMap<String, Nbt>) -> Vec<String> {
     let mut slots: Vec<&String> = gems
@@ -374,7 +399,7 @@ fn gemstones(gems: &HashMap<String, Nbt>) -> Vec<String> {
                     slot.trim_end_matches(|c: char| c.is_ascii_digit())
                         .to_string()
                 });
-            Some(format!("gem {} {}", title(&quality), title(&stone)))
+            Some(format!("{} {}", title(&quality), title(&stone)))
         })
         .collect()
 }
@@ -447,6 +472,28 @@ mod tests {
             without_stars("Hyperion ✪✪✪✪✪➌ (fragged)"),
             "Hyperion (fragged)"
         );
+    }
+
+    #[test]
+    fn lists_gemstone_slots_with_their_stones() {
+        let gems = HashMap::from([
+            ("JASPER_0".to_string(), Nbt::String("FINE".into())),
+            (
+                "COMBAT_0".to_string(),
+                compound([("quality", Nbt::String("PERFECT".into()))]),
+            ),
+            ("COMBAT_0_gem".to_string(), Nbt::String("RUBY".into())),
+        ]);
+        let item = Item {
+            gems: gemstones(&gems),
+            lore: vec!["Gemstones: [] [] []".into()],
+            ..Default::default()
+        };
+        assert_eq!(
+            item.gem_slots().as_deref(),
+            Some("[Perfect Ruby] [Fine Jasper] [empty]")
+        );
+        assert_eq!(Item::default().gem_slots(), None);
     }
 
     #[test]
