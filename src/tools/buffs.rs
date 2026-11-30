@@ -37,7 +37,8 @@ const GOD_POTION: [(&str, u64); 28] = [
     ("water_breathing", 6),
 ];
 /// The API has no God Potion flag, so this many of its effects at its levels stand for it. Splash
-/// potions reach a handful; players can switch some God Potion effects off.
+/// potions reach a handful; players can switch some God Potion effects off. A God Potion active in
+/// game can be missing from the effects altogether, so too few of them do not mean there is none.
 const GOD_POTION_EFFECTS: usize = 15;
 /// Weak effects a God Potion also gives, counted as its own once it is recognized.
 const GOD_POTION_EXTRA: [&str; 5] = [
@@ -133,7 +134,7 @@ pub fn lines(member: &Value, now_ms: u64) -> Vec<String> {
         };
         format!("God Potion: yes{time}{paused}")
     } else {
-        "God Potion: no".to_string()
+        "God Potion: unknown, not visible in the API".to_string()
     });
 
     let mixins: Vec<String> = effects
@@ -141,7 +142,12 @@ pub fn lines(member: &Value, now_ms: u64) -> Vec<String> {
         .filter(|e| e.is_mixin())
         .map(|e| format!("{} ({})", mixin_name(e.id), e.duration()))
         .collect();
-    lines.push(format!("Mixins: {}", listed(&mixins)));
+    // Like the God Potion, mixins active in game can be missing.
+    lines.push(if mixins.is_empty() {
+        "Mixins: none visible in the API".to_string()
+    } else {
+        format!("Mixins: {}", mixins.join(", "))
+    });
 
     let mut other: Vec<String> = effects
         .iter()
@@ -250,7 +256,7 @@ mod tests {
     }
 
     #[test]
-    fn splash_potions_are_not_a_god_potion() {
+    fn splash_potions_do_not_show_a_god_potion() {
         let member = json!({"player_data": {
             "active_effects": [effect("strength", 6, 1200)],
             "paused_effects": [effect("critical", 4, 2400)],
@@ -259,8 +265,8 @@ mod tests {
             lines(&member, 0)[..4],
             [
                 "Booster Cookie: no data",
-                "God Potion: no",
-                "Mixins: none",
+                "God Potion: unknown, not visible in the API",
+                "Mixins: none visible in the API",
                 "Other buffs: Strength 6 (1m), Critical 4 (2m, paused)",
             ]
         );
