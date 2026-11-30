@@ -1,6 +1,6 @@
-//! Profile summary: level, money, fairy souls, skill average, magical power, profiles and buffs.
+//! Profile summary: level, money, fairy souls, skill average, magical power, profiles and booster cookie.
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use serde_json::Value;
 
 use crate::{
@@ -8,7 +8,7 @@ use crate::{
     args::PlayerArgs,
     format::{finish, num, title},
     profile::Profile,
-    tools::{buffs, calendar::now_secs, skills},
+    tools::skills,
 };
 
 /// SkyBlock level is XP divided by this, with no cap.
@@ -57,18 +57,17 @@ pub async fn run(app: &App, args: &PlayerArgs) -> Result<String> {
         None => "no data".to_string(),
     };
 
-    let now_ms = u64::try_from(now_secs()?).context("system clock is before 1970")? * 1000;
-    let mut lines = vec![
+    let lines = vec![
         profile.header(),
         skyblock_level(member),
         format!("Purse {purse}, {bank}"),
         fairy_souls(member),
+        booster_cookie(member),
         format!("Skill average {average}"),
         format!("Highest magical power {magical_power}, selected power {selected_power}"),
         format!("Profiles: {}", profile.all_names().join(", ")),
         format!("First join {first_join}"),
     ];
-    lines.extend(buffs::lines(member, now_ms));
     Ok(finish(lines))
 }
 
@@ -94,6 +93,16 @@ fn fairy_souls(member: &Value) -> String {
         }
         None => "Fairy souls: no data".to_string(),
     }
+}
+
+/// The API tells whether the buff is active, not when it ends.
+fn booster_cookie(member: &Value) -> String {
+    let active = match member["profile"]["cookie_buff_active"].as_bool() {
+        Some(true) => "yes",
+        Some(false) => "no",
+        None => "no data",
+    };
+    format!("Booster Cookie: {active}")
 }
 
 /// `YYYY-MM-DD` in UTC for a Unix time in milliseconds (proleptic Gregorian calendar).
@@ -137,5 +146,8 @@ mod tests {
         assert_eq!(skyblock_level(&member), "SkyBlock level 231.16 (23.12k XP)");
         assert_eq!(fairy_souls(&member), "Fairy souls 261 collected, 6 unspent");
         assert_eq!(fairy_souls(&json!({})), "Fairy souls: no data");
+        let cookie = json!({"profile": {"cookie_buff_active": true}});
+        assert_eq!(booster_cookie(&cookie), "Booster Cookie: yes");
+        assert_eq!(booster_cookie(&json!({})), "Booster Cookie: no data");
     }
 }

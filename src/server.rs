@@ -57,7 +57,7 @@ impl SkyblockServer {
     }
 
     #[tool(
-        description = "Profile summary: mode, SkyBlock level, purse, bank, fairy souls, skill average, magical power, list of profiles, active buffs (booster cookie, God Potion, mixins, other effects).",
+        description = "Profile summary: mode, SkyBlock level, purse, bank, fairy souls, skill average, magical power, list of profiles, whether a booster cookie is active.",
         annotations(read_only_hint = true)
     )]
     async fn overview(&self, Parameters(args): Parameters<PlayerArgs>) -> CallToolResult {
