@@ -2,7 +2,7 @@
 
 use anyhow::{Result, bail};
 use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, de::Error};
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -28,6 +28,8 @@ pub struct SectionArgs {
     /// Case-insensitive filter on names.
     pub query: Option<String>,
     /// Maximum list entries, 1 to 50 (default depends on the tool).
+    #[serde(default, deserialize_with = "list_limit")]
+    #[schemars(range(min = 1, max = 50))]
     pub limit: Option<usize>,
     /// List entries to skip.
     #[serde(default)]
@@ -48,6 +50,8 @@ pub struct ListArgs {
     /// Case-insensitive filter on names.
     pub query: Option<String>,
     /// Maximum list entries, 1 to 50 (default depends on the tool).
+    #[serde(default, deserialize_with = "list_limit")]
+    #[schemars(range(min = 1, max = 50))]
     pub limit: Option<usize>,
     /// List entries to skip.
     #[serde(default)]
@@ -80,6 +84,8 @@ pub struct GearArgs {
     /// Dungeon floor the item dropped from: F1 to F7, M1 to M7 or E. Floors F4 to F7 and M1 to M4 share a tier with the other mode, so F4 also finds M1 items.
     pub floor: Option<String>,
     /// Maximum list entries, 1 to 50 (default 10).
+    #[serde(default, deserialize_with = "list_limit")]
+    #[schemars(range(min = 1, max = 50))]
     pub limit: Option<usize>,
     /// List entries to skip.
     #[serde(default)]
@@ -108,6 +114,8 @@ pub struct SearchArgs {
     #[serde(default)]
     pub query: String,
     /// Maximum results, 1 to 50 (default 10).
+    #[serde(default, deserialize_with = "list_limit")]
+    #[schemars(range(min = 1, max = 50))]
     pub limit: Option<usize>,
     /// Results to skip.
     #[serde(default)]
@@ -130,6 +138,8 @@ pub struct BazaarArgs {
     /// Price per item. Counts the items that can be instabought at this price or less, from the sell offers. Needs one product.
     pub max_buy: Option<f64>,
     /// Maximum results, 1 to 50 (default 10).
+    #[serde(default, deserialize_with = "list_limit")]
+    #[schemars(range(min = 1, max = 50))]
     pub limit: Option<usize>,
     /// Results to skip.
     #[serde(default)]
@@ -146,6 +156,8 @@ pub struct WikiSearchArgs {
     #[serde(default)]
     pub query: String,
     /// Maximum results, 1 to 50 (default 8).
+    #[serde(default, deserialize_with = "list_limit")]
+    #[schemars(range(min = 1, max = 50))]
     pub limit: Option<usize>,
     /// Results to skip.
     #[serde(default)]
@@ -252,6 +264,8 @@ fn non_blank(value: &Option<String>) -> Option<&str> {
 #[serde(deny_unknown_fields)]
 pub struct CalendarArgs {
     /// Maximum events to show, 1 to 50 (default 10).
+    #[serde(default, deserialize_with = "list_limit")]
+    #[schemars(range(min = 1, max = 50))]
     pub limit: Option<usize>,
     /// Bypass the cache and fetch fresh mayor data.
     #[serde(default)]
@@ -275,6 +289,8 @@ pub struct AuctionArgs {
     /// Dungeon floor the item dropped on: F1 to F7, M1 to M7 or E. F4 to F7 are the same tiers as M1 to M4, so F7 also matches M4.
     pub floor: Option<String>,
     /// Maximum results, 1 to 50 (default 10).
+    #[serde(default, deserialize_with = "list_limit")]
+    #[schemars(range(min = 1, max = 50))]
     pub limit: Option<usize>,
     /// Results to skip.
     #[serde(default)]
@@ -311,9 +327,25 @@ fn is_latin(c: char) -> bool {
         )
 }
 
-/// Result count for list tools: `limit` clamped to 1..=50.
+/// Most entries one list answer can be asked for.
+const MAX_LIMIT: usize = 50;
+
+/// Refuses a `limit` outside 1..=50 for every tool alike, instead of silently changing it.
+fn list_limit<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<Option<usize>, D::Error> {
+    let limit = Option::<usize>::deserialize(deserializer)?;
+    match limit {
+        Some(n) if !(1..=MAX_LIMIT).contains(&n) => Err(D::Error::custom(format!(
+            "limit must be from 1 to {MAX_LIMIT}, not {n}"
+        ))),
+        _ => Ok(limit),
+    }
+}
+
+/// Result count for list tools: the `limit` asked for, already checked, or the tool's default.
 pub fn limit(requested: Option<usize>, default: usize) -> usize {
-    requested.unwrap_or(default).clamp(1, 50)
+    requested.unwrap_or(default)
 }
 
 #[cfg(test)]
@@ -332,6 +364,20 @@ mod tests {
         assert!(latin("query", "enchanted sugar").is_ok());
         assert!(latin("query", "Crème brûlée 3 ✪✪ & sugar!").is_ok());
         assert!(check_text("query", "сахар", EXAMPLE).is_err());
+    }
+
+    #[test]
+    fn limit_outside_its_range_is_an_error() {
+        for limit in [0, 51] {
+            let error = serde_json::from_value::<SearchArgs>(json!({"limit": limit})).unwrap_err();
+            assert!(
+                error.to_string().contains("limit must be from 1 to 50"),
+                "{error}"
+            );
+        }
+        for args in [json!({"limit": 50}), json!({"limit": null}), json!({})] {
+            assert!(serde_json::from_value::<SearchArgs>(args).is_ok());
+        }
     }
 
     #[test]
