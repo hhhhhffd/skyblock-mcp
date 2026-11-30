@@ -53,16 +53,20 @@ pub async fn run(watches: Arc<Watches>, http: Client, url: Url) {
             }
         }
         backoff = MIN_BACKOFF;
-        if let Err(error) = watches.mark_discord_delivered(event.id) {
-            // The event is sent again after a restart; wait so that a failing disk does not
-            // resend it in a tight loop.
+        // Only the saving is retried: the event would otherwise be sent again and again.
+        while let Err(error) = watches.mark_discord_delivered(event.id) {
             tracing::error!(
                 event = event.id,
                 error = format!("{error:#}"),
                 "cannot save Discord delivery progress"
             );
-            tokio::time::sleep(MIN_BACKOFF).await;
+            tokio::select! {
+                () = tokio::time::sleep(backoff) => {}
+                () = watches.shutdown.cancelled() => return,
+            }
+            backoff = (backoff * 2).min(MAX_BACKOFF);
         }
+        backoff = MIN_BACKOFF;
     }
 }
 
