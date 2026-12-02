@@ -3,6 +3,7 @@ mod cache;
 mod config;
 mod discord;
 mod format;
+mod goals;
 mod html;
 mod hypixel;
 mod inventory;
@@ -32,6 +33,7 @@ pub struct App {
     pub auctions: tools::auctions::Index,
     pub forum: tools::forum::Forum,
     pub watches: Arc<watch::Watches>,
+    pub goals: goals::Goals,
 }
 
 /// glibc gives busy threads separate memory arenas and rarely returns them: with the auction
@@ -77,6 +79,7 @@ async fn serve() -> Result<()> {
         watches: Arc::new(
             watch::Watches::load(config.data_dir.clone()).context("cannot load watches")?,
         ),
+        goals: goals::Goals::load(config.data_dir.clone()).context("cannot load goals")?,
         http,
         config,
     });

@@ -7,6 +7,7 @@ pub mod dungeons;
 pub mod forge;
 pub mod forum;
 pub mod gear;
+pub mod goal;
 pub mod guide;
 pub mod inventory;
 pub mod item;

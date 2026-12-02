@@ -419,11 +419,11 @@ fn publish(state: &mut State, now: i64, watch: &Watch, text: &str) {
     }
 }
 
-fn read_json<T: DeserializeOwned + Default>(path: &Path) -> Result<T> {
+pub(crate) fn read_json<T: DeserializeOwned + Default>(path: &Path) -> Result<T> {
     match fs::read(path) {
         Ok(bytes) => serde_json::from_slice(&bytes).with_context(|| {
             format!(
-                "{} is corrupt, move it away to start without saved watches",
+                "{} is corrupt, move it away to start without saved state",
                 path.display()
             )
         }),
@@ -433,8 +433,9 @@ fn read_json<T: DeserializeOwned + Default>(path: &Path) -> Result<T> {
 }
 
 /// Writes through a temporary file, so that a crash leaves the old file or the new one.
-fn write_json(path: &Path, value: &impl Serialize) -> Result<()> {
-    let bytes = serde_json::to_vec(value).context("cannot encode watch state")?;
+pub(crate) fn write_json(path: &Path, value: &impl Serialize) -> Result<()> {
+    let bytes =
+        serde_json::to_vec(value).with_context(|| format!("cannot encode {}", path.display()))?;
     let tmp = path.with_extension("json.tmp");
     let mut file = File::create(&tmp).with_context(|| format!("cannot write {}", tmp.display()))?;
     file.write_all(&bytes)

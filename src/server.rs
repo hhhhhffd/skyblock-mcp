@@ -13,7 +13,7 @@ use crate::{
     App,
     args::{
         AuctionArgs, BazaarArgs, CalendarArgs, ForumSearchArgs, ForumThreadArgs, GearArgs,
-        GuideArgs, ListArgs, PlayerArgs, SearchArgs, SectionArgs, SlangArgs, WatchArgs,
+        GoalArgs, GuideArgs, ListArgs, PlayerArgs, SearchArgs, SectionArgs, SlangArgs, WatchArgs,
         WikiPageArgs, WikiSearchArgs,
     },
     format, tools,
@@ -189,6 +189,13 @@ impl SkyblockServer {
     )]
     async fn watch(&self, Parameters(args): Parameters<WatchArgs>) -> CallToolResult {
         respond(tools::watch::run(&self.app, &args).await)
+    }
+
+    #[tool(
+        description = "Goals the player wants to reach, kept for later. action: add, list, edit (id) or remove (id). text is the goal in the player's words. Without track a goal is marked done by hand: edit with done true or false. track: purse, bank, networth or magical_power, reached at target (a plain number of coins or magical power), or item, owned (stored in any container, worn, or as a pet; item as for the item tool, e.g. terminator, ender dragon). list checks the tracked goals and marks the reached ones done for good. edit track none turns a tracked goal into a manual one."
+    )]
+    async fn goal(&self, Parameters(args): Parameters<GoalArgs>) -> CallToolResult {
+        respond(tools::goal::run(&self.app, &args).await)
     }
 
     #[tool(

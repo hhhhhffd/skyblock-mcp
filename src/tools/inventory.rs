@@ -246,6 +246,16 @@ impl Storage {
     }
 }
 
+/// Whether any stored container of the member holds an item with this SkyBlock id.
+pub fn holds(member: &Value, names: &HashMap<&str, String>, id: &str) -> Result<bool> {
+    let storage = Storage::read(member, names)?;
+    Ok(storage
+        .containers
+        .iter()
+        .flat_map(|container| container.entries.iter().flatten())
+        .any(|entry| entry.id == id))
+}
+
 fn decode_entries(location: &str, container: &Value) -> Result<Option<Vec<Entry>>> {
     Ok(decode_container(container)?.map(|items| {
         items

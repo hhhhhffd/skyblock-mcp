@@ -455,3 +455,23 @@ pub struct WatchArgs {
     /// Hours until the watch expires, 1 to 720, default 168.
     pub expires_hours: Option<u64>,
 }
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GoalArgs {
+    /// Required. add, list, edit or remove.
+    #[serde(default)]
+    pub action: String,
+    /// edit and remove: the id of the goal, as listed.
+    pub id: Option<u64>,
+    /// add and edit: what to reach, in the player's words, e.g. "craft a Terminator".
+    pub text: Option<String>,
+    /// add and edit: purse, bank, networth, magical_power or item. Omit on add for a goal the player marks done by hand. edit: none turns a tracked goal into a manual one.
+    pub track: Option<String>,
+    /// purse, bank, networth and magical_power: the value to reach, in coins or magical power, as a plain number (5 billion coins is 5000000000).
+    pub target: Option<f64>,
+    /// item: the item or pet to own, by name or SkyBlock id, as the item tool reads them, e.g. "terminator" or "ender dragon".
+    pub item: Option<String>,
+    /// edit of a goal marked done by hand: true marks it done, false undoes it.
+    pub done: Option<bool>,
+}

@@ -46,25 +46,10 @@ pub async fn run(app: &App, args: &SectionArgs) -> Result<String> {
     }
 
     let mut notes = Vec::new();
-    let museum = match app.hypixel.museum(profile.id(), args.force).await {
-        Ok(data) => data["members"][profile.player.uuid.as_str()].clone(),
-        Err(error) => {
-            notes.push(format!(
-                "note: museum unavailable ({error:#}), museum items not counted"
-            ));
-            Value::Null
-        }
-    };
+    let result = calculate_profile(app, &profile, args.force, &mut notes).await?;
     let bank = profile.data()["banking"]["balance"].as_f64();
     let purse = profile.member()["currencies"]["coin_purse"].as_f64();
 
-    let body = json!({
-        "member": profile.member(),
-        "museum": museum,
-        "bank": bank.unwrap_or(0.0),
-        "force": args.force,
-    });
-    let result = calculate(app, &body).await?;
     // Profiles with the inventory API off may still expose sacks, so check the main inventory.
     let inventory_hidden = profile.member()["inventory"]["inv_contents"].is_null();
     if inventory_hidden {
@@ -148,6 +133,41 @@ fn section_note(section: &str, member: &Value, result: &Value) -> Option<String>
     missing.then(|| {
         format!("note: {section} is not available (inventory API disabled or never opened): its value is unknown, not zero")
     })
+}
+
+/// The service's answer for the profile, with the museum and the bank included. A museum that
+/// cannot be read is noted in `notes` and its items are not counted.
+async fn calculate_profile(
+    app: &App,
+    profile: &Profile,
+    force: bool,
+    notes: &mut Vec<String>,
+) -> Result<Value> {
+    let museum = match app.hypixel.museum(profile.id(), force).await {
+        Ok(data) => data["members"][profile.player.uuid.as_str()].clone(),
+        Err(error) => {
+            notes.push(format!(
+                "note: museum unavailable ({error:#}), museum items not counted"
+            ));
+            Value::Null
+        }
+    };
+    let bank = profile.data()["banking"]["balance"].as_f64();
+    let body = json!({
+        "member": profile.member(),
+        "museum": museum,
+        "bank": bank.unwrap_or(0.0),
+        "force": force,
+    });
+    calculate(app, &body).await
+}
+
+/// The total networth of the profile, as goals measure it.
+pub async fn total(app: &App, profile: &Profile, force: bool) -> Result<f64> {
+    let result = calculate_profile(app, profile, force, &mut Vec::new()).await?;
+    result["networth"]
+        .as_f64()
+        .context("networth service returned no networth")
 }
 
 async fn calculate(app: &App, body: &Value) -> Result<Value> {
