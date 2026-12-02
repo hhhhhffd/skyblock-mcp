@@ -456,7 +456,7 @@ pub struct WatchArgs {
     pub expires_hours: Option<u64>,
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct GoalArgs {
     /// Required. add, list, edit or remove.
@@ -466,12 +466,16 @@ pub struct GoalArgs {
     pub id: Option<u64>,
     /// add and edit: what to reach, in the player's words, e.g. "craft a Terminator".
     pub text: Option<String>,
-    /// add and edit: purse, bank, networth, magical_power or item. Omit on add for a goal the player marks done by hand. edit: none turns a tracked goal into a manual one.
+    /// add and edit: purse, bank, networth, magical_power, item, skill, kuudra or dungeon. Omit on add for a goal the player marks done by hand. edit: none turns a tracked goal into a manual one.
     pub track: Option<String>,
-    /// purse, bank, networth and magical_power: the value to reach, in coins or magical power, as a plain number (5 billion coins is 5000000000).
+    /// purse, bank, networth and magical_power: the value to reach, in coins or magical power, as a plain number (5 billion coins is 5000000000). skill: the level to reach. kuudra and dungeon: completions to reach, default 1.
     pub target: Option<f64>,
     /// item: the item or pet to own, by name or SkyBlock id, as the item tool reads them, e.g. "terminator" or "ender dragon".
     pub item: Option<String>,
+    /// item: rarity of a pet, e.g. legendary. Required for a pet, since a pet of another rarity does not count.
+    pub rarity: Option<String>,
+    /// skill: the skill, e.g. combat. kuudra: the tier, basic, hot, burning, fiery or infernal. dungeon: the floor, F1 to F7 or M1 to M7.
+    pub name: Option<String>,
     /// edit of a goal marked done by hand: true marks it done, false undoes it.
     pub done: Option<bool>,
 }

@@ -17,9 +17,14 @@ use crate::{
         calendar::now_secs,
         inventory, item, networth,
         overview::date,
+        pets::RARITIES,
+        skills,
         slang::{self, Market},
     },
 };
+
+const NUMERIC_TRACKS: [&str; 4] = ["purse", "bank", "networth", "magical_power"];
+const KUUDRA_TIERS: [&str; 5] = ["basic", "hot", "burning", "fiery", "infernal"];
 
 pub async fn run(app: &App, args: &GoalArgs) -> Result<String> {
     let now = now_secs()?;
@@ -54,6 +59,8 @@ fn reject(args: &GoalArgs, action: &str, allowed: &[&str]) -> Result<()> {
         ("track", args.track.is_some()),
         ("target", args.target.is_some()),
         ("item", args.item.is_some()),
+        ("rarity", args.rarity.is_some()),
+        ("name", args.name.is_some()),
         ("done", args.done.is_some()),
     ];
     for (name, set) in given {
@@ -64,10 +71,12 @@ fn reject(args: &GoalArgs, action: &str, allowed: &[&str]) -> Result<()> {
     Ok(())
 }
 
-const NUMERIC_TRACKS: [&str; 4] = ["purse", "bank", "networth", "magical_power"];
-
 async fn add(app: &App, args: &GoalArgs, now: i64) -> Result<String> {
-    reject(args, "add", &["text", "track", "target", "item"])?;
+    reject(
+        args,
+        "add",
+        &["text", "track", "target", "item", "rarity", "name"],
+    )?;
     let text = goal_text(args.text.as_deref())?;
     let track = track_of(app, args.track.as_deref().unwrap_or("none"), args).await?;
     let id = app.goals.add(now, text, track)?;
@@ -79,33 +88,37 @@ async fn edit(app: &App, args: &GoalArgs, now: i64) -> Result<String> {
     reject(
         args,
         "edit",
-        &["id", "text", "track", "target", "item", "done"],
+        &[
+            "id", "text", "track", "target", "item", "rarity", "name", "done",
+        ],
     )?;
     let id = args.id.context("edit needs id, as listed by action list")?;
-    if args.text.is_none()
-        && args.track.is_none()
-        && args.target.is_none()
-        && args.item.is_none()
-        && args.done.is_none()
-    {
-        bail!("edit needs text, track, target, item or done");
+    let changes_track = args.track.is_some()
+        || args.target.is_some()
+        || args.item.is_some()
+        || args.rarity.is_some()
+        || args.name.is_some();
+    if args.text.is_none() && !changes_track && args.done.is_none() {
+        bail!("edit needs text, track, target, item, rarity, name or done");
     }
     let mut goal = app.goals.get(id)?;
     if let Some(text) = args.text.as_deref() {
         goal.text = goal_text(Some(text))?;
     }
-    if args.track.is_some() || args.target.is_some() || args.item.is_some() {
+    if changes_track {
         let kind = match (args.track.as_deref(), &goal.track) {
             (Some(kind), _) => kind.trim().to_string(),
             (None, Some(track)) => track.metric().to_string(),
             (None, None) => {
-                if args.target.is_some() || args.item.is_some() {
-                    bail!("track is needed to set target or item on a goal without one");
-                }
-                "none".to_string()
+                bail!("track is needed to set target, item, rarity or name on a goal without one")
             }
         };
-        let track = track_of(app, &kind, args).await?;
+        // Values the edit leaves out stay as the goal has them, e.g. the item of a rarity change.
+        let track_args = match (&args.track, &goal.track) {
+            (None, Some(track)) => keep_track_values(args, track),
+            _ => args.clone(),
+        };
+        let track = track_of(app, &kind, &track_args).await?;
         // A changed track starts over: the goal is checked again and may be reached at once.
         if track != goal.track {
             goal.track = track;
@@ -140,32 +153,147 @@ fn goal_text(text: Option<&str>) -> Result<String> {
 /// The track a kind and its arguments describe; `None` for a goal the player marks done by hand.
 async fn track_of(app: &App, kind: &str, args: &GoalArgs) -> Result<Option<Track>> {
     let kind = kind.trim();
-    if !(kind == "none" || kind == "item" || NUMERIC_TRACKS.contains(&kind)) {
-        bail!("track must be none, purse, bank, networth, magical_power or item, not '{kind}'");
+    let counted = matches!(kind, "kuudra" | "dungeon");
+    let known =
+        matches!(kind, "none" | "item" | "skill") || counted || NUMERIC_TRACKS.contains(&kind);
+    if !known {
+        bail!(
+            "track must be none, purse, bank, networth, magical_power, item, skill, kuudra or dungeon, not '{kind}'"
+        );
+    }
+    let takes_target = counted || kind == "skill" || NUMERIC_TRACKS.contains(&kind);
+    if !takes_target && args.target.is_some() {
+        bail!("target does not apply to {kind}");
     }
     if kind != "item" && args.item.is_some() {
         bail!("item does not apply to {kind}");
     }
-    if !NUMERIC_TRACKS.contains(&kind) && args.target.is_some() {
-        bail!("target does not apply to {kind}");
+    if kind != "item" && args.rarity.is_some() {
+        bail!("rarity does not apply to {kind}");
     }
-    let target = || -> Result<f64> {
-        let target = args
-            .target
-            .with_context(|| format!("{kind} needs target, the value to reach, e.g. 5000000000"))?;
-        if !(target.is_finite() && target > 0.0) {
-            bail!("target must be a positive number");
-        }
-        Ok(target)
-    };
+    let takes_name = counted || kind == "skill";
+    if !takes_name && args.name.is_some() {
+        bail!("name does not apply to {kind}");
+    }
     Ok(match kind {
         "none" => None,
-        "purse" => Some(Track::Purse { target: target()? }),
-        "bank" => Some(Track::Bank { target: target()? }),
-        "networth" => Some(Track::Networth { target: target()? }),
-        "magical_power" => Some(Track::MagicalPower { target: target()? }),
+        "purse" => Some(Track::Purse {
+            target: amount(args, kind)?,
+        }),
+        "bank" => Some(Track::Bank {
+            target: amount(args, kind)?,
+        }),
+        "networth" => Some(Track::Networth {
+            target: amount(args, kind)?,
+        }),
+        "magical_power" => Some(Track::MagicalPower {
+            target: amount(args, kind)?,
+        }),
+        "skill" => Some(skill_track(app, args).await?),
+        "kuudra" => Some(Track::Kuudra {
+            tier: kuudra_tier(args.name.as_deref())?,
+            target: completions(args)?,
+        }),
+        "dungeon" => Some(Track::Dungeon {
+            floor: dungeon_floor(args.name.as_deref())?,
+            target: completions(args)?,
+        }),
         _ => Some(item_track(app, args).await?),
     })
+}
+
+/// The arguments of an edit that keeps the track kind: what the edit does not give is the goal's own.
+fn keep_track_values(args: &GoalArgs, track: &Track) -> GoalArgs {
+    let mut kept = args.clone();
+    match track {
+        Track::Purse { target }
+        | Track::Bank { target }
+        | Track::Networth { target }
+        | Track::MagicalPower { target } => {
+            kept.target.get_or_insert(*target);
+        }
+        Track::Item { id, rarity, .. } => {
+            kept.item.get_or_insert_with(|| id.clone());
+            if let Some(rarity) = rarity {
+                kept.rarity.get_or_insert_with(|| rarity.clone());
+            }
+        }
+        Track::Skill { name, target }
+        | Track::Kuudra { tier: name, target }
+        | Track::Dungeon {
+            floor: name,
+            target,
+        } => {
+            kept.name.get_or_insert_with(|| name.clone());
+            kept.target.get_or_insert(*target);
+        }
+    }
+    kept
+}
+
+/// The value to reach, in coins or magical power.
+fn amount(args: &GoalArgs, kind: &str) -> Result<f64> {
+    let target = args
+        .target
+        .with_context(|| format!("{kind} needs target, the value to reach, e.g. 5000000000"))?;
+    if !(target.is_finite() && target > 0.0) {
+        bail!("target must be a positive number");
+    }
+    Ok(target)
+}
+
+/// A level or a count: a whole number from 1 up.
+fn whole_count(value: f64, what: &str) -> Result<f64> {
+    if !(value.is_finite() && value >= 1.0 && value.fract() == 0.0) {
+        bail!("{what} must be a whole number, at least 1");
+    }
+    Ok(value)
+}
+
+/// Completions to reach, one by default.
+fn completions(args: &GoalArgs) -> Result<f64> {
+    whole_count(args.target.unwrap_or(1.0), "completions")
+}
+
+async fn skill_track(app: &App, args: &GoalArgs) -> Result<Track> {
+    let name = args.name.as_deref().map(str::trim).unwrap_or_default();
+    let tables = app.hypixel.skill_tables(false).await?;
+    let known = tables["skills"]
+        .as_object()
+        .context("skill tables have no skills")?;
+    let Some(skill) = known.keys().find(|skill| skill.eq_ignore_ascii_case(name)) else {
+        let mut names: Vec<String> = known.keys().map(|skill| skill.to_lowercase()).collect();
+        names.sort();
+        bail!("name must be a skill, one of: {}", names.join(", "));
+    };
+    let level = args
+        .target
+        .context("skill needs target, the level to reach, e.g. 60")?;
+    Ok(Track::Skill {
+        name: skill.clone(),
+        target: whole_count(level, "skill level")?,
+    })
+}
+
+fn kuudra_tier(name: Option<&str>) -> Result<String> {
+    let tier = name
+        .map(|name| name.trim().to_lowercase())
+        .unwrap_or_default();
+    if !KUUDRA_TIERS.contains(&tier.as_str()) {
+        bail!("name must be a Kuudra tier: {}", KUUDRA_TIERS.join(", "));
+    }
+    Ok(tier)
+}
+
+fn dungeon_floor(name: Option<&str>) -> Result<String> {
+    let floor = name
+        .map(|name| name.trim().to_uppercase())
+        .unwrap_or_default();
+    let valid = matches!(floor.as_bytes(), [b'F' | b'M', number] if (b'1'..=b'7').contains(number));
+    if !valid {
+        bail!("name must be a dungeon floor: F1 to F7 (Catacombs) or M1 to M7 (Master Mode)");
+    }
+    Ok(floor)
 }
 
 async fn item_track(app: &App, args: &GoalArgs) -> Result<Track> {
@@ -188,14 +316,31 @@ async fn item_track(app: &App, args: &GoalArgs) -> Result<Track> {
     let Some(located) = slang::locate(app, query, |query| exact_id(&names, query)).await? else {
         bail!(slang::not_found(app, Market::Items, query).await?);
     };
+    let id = located.value;
+    let is_pet = pets["pet_types"].get(id.as_str()).is_some();
+    let rarity = match (
+        args.rarity.as_deref().map(|r| r.trim().to_uppercase()),
+        is_pet,
+    ) {
+        (Some(rarity), true) => {
+            if !RARITIES.contains(&rarity.as_str()) {
+                bail!("rarity must be one of: {}", RARITIES.join(", "));
+            }
+            Some(rarity)
+        }
+        (Some(_), false) => bail!("rarity applies to pets only, {id} is not a pet"),
+        (None, true) => {
+            bail!(
+                "{id} is a pet: give its rarity, e.g. legendary, since a pet of another rarity does not count"
+            )
+        }
+        (None, false) => None,
+    };
     let name = names
-        .get(located.value.as_str())
+        .get(id.as_str())
         .cloned()
-        .unwrap_or_else(|| located.value.clone());
-    Ok(Track::Item {
-        id: located.value,
-        name,
-    })
+        .unwrap_or_else(|| id.clone());
+    Ok(Track::Item { id, name, rarity })
 }
 
 /// The SkyBlock id of the item a query names: the id itself, or else an item with that name.
@@ -208,17 +353,24 @@ fn exact_id(names: &HashMap<&str, String>, query: &str) -> Option<String> {
         .min()
 }
 
-/// Sources the tracked goals are checked against: the server owner's profile and the item names.
+/// Sources the tracked goals are checked against: the server owner's profile, the item names and
+/// the skill tables.
 struct Sources {
     profile: Profile,
     items: Arc<Value>,
+    tables: Arc<Value>,
 }
 
 impl Sources {
     async fn load(app: &App) -> Result<Self> {
         let profile = Profile::load(app, None, None, false).await?;
         let items = app.hypixel.items(false).await?;
-        Ok(Self { profile, items })
+        let tables = app.hypixel.skill_tables(false).await?;
+        Ok(Self {
+            profile,
+            items,
+            tables,
+        })
     }
 }
 
@@ -227,10 +379,10 @@ struct Progress {
     shown: String,
 }
 
-fn measured(metric: &str, current: f64, target: f64) -> Progress {
+fn measured(label: &str, current: f64, target: f64) -> Progress {
     Progress {
         reached: current >= target,
-        shown: format!("{metric} {} of {}", num(current), num(target)),
+        shown: format!("{label} {} of {}", num(current), num(target)),
     }
 }
 
@@ -263,21 +415,71 @@ async fn progress(app: &App, sources: &Sources, track: &Track) -> Result<Progres
                 .context("magical power is not in the profile data")?,
             *target,
         ),
-        Track::Item { id, .. } => {
-            let owned = owns(member, &item::names(&sources.items), id)?;
+        Track::Item { id, rarity, .. } => {
+            let owned = owns(member, &item::names(&sources.items), id, rarity.as_deref())?;
             Progress {
                 reached: owned,
                 shown: if owned { "owned" } else { "not owned" }.to_string(),
             }
         }
+        Track::Skill { name, target } => {
+            let level = skills::levels(member, &sources.tables)?
+                .into_iter()
+                .find(|skill| skill.name == *name)
+                .map_or(0.0, |skill| skill.level as f64);
+            measured(&format!("{} level", name.to_lowercase()), level, *target)
+        }
+        Track::Kuudra { tier, target } => {
+            let nether = &member["nether_island_player_data"];
+            if nether.is_null() {
+                bail!("nether island data is not in the profile");
+            }
+            // The API leaves out a tier never completed, which counts as zero.
+            let key = if tier == "basic" {
+                "none"
+            } else {
+                tier.as_str()
+            };
+            let count = nether["kuudra_completed_tiers"][key]
+                .as_f64()
+                .unwrap_or(0.0);
+            measured(&format!("{tier} Kuudra completions"), count, *target)
+        }
+        Track::Dungeon { floor, target } => {
+            let dungeon_types = member["dungeons"]["dungeon_types"]
+                .as_object()
+                .context("dungeon data is not in the profile")?;
+            let (dungeon_type, number) = match floor.strip_prefix('M') {
+                Some(number) => ("master_catacombs", number),
+                None => ("catacombs", &floor[1..]),
+            };
+            // A floor never completed is left out, which counts as zero.
+            let count = dungeon_types
+                .get(dungeon_type)
+                .and_then(|dungeon| dungeon["tier_completions"][number].as_f64())
+                .unwrap_or(0.0);
+            measured(&format!("{floor} completions"), count, *target)
+        }
     })
 }
 
-/// Whether the profile owns the item: a pet of that type, or an item in any stored container.
-fn owns(member: &Value, names: &HashMap<&str, String>, id: &str) -> Result<bool> {
-    let pet = member["pets_data"]["pets"]
-        .as_array()
-        .is_some_and(|pets| pets.iter().any(|pet| pet["type"].as_str() == Some(id)));
+/// Whether the profile owns the item: a pet of that type (of that rarity, when given), or an item in
+/// any stored container. A pet is only in the pet list, so a pet goal does not look into containers.
+fn owns(
+    member: &Value,
+    names: &HashMap<&str, String>,
+    id: &str,
+    rarity: Option<&str>,
+) -> Result<bool> {
+    let pet = member["pets_data"]["pets"].as_array().is_some_and(|pets| {
+        pets.iter().any(|pet| {
+            pet["type"].as_str() == Some(id)
+                && rarity.is_none_or(|rarity| pet["tier"].as_str() == Some(rarity))
+        })
+    });
+    if rarity.is_some() {
+        return Ok(pet);
+    }
     Ok(pet || inventory::holds(member, names, id)?)
 }
 
@@ -363,11 +565,12 @@ mod tests {
     }
 
     #[test]
-    fn a_pet_of_the_type_is_owned() {
+    fn a_pet_counts_only_at_its_rarity() {
         let member = json!({
             "pets_data": {"pets": [{"type": "ENDER_DRAGON", "tier": "EPIC"}]},
         });
-        assert!(owns(&member, &names(), "ENDER_DRAGON").unwrap());
+        assert!(owns(&member, &names(), "ENDER_DRAGON", Some("EPIC")).unwrap());
+        assert!(!owns(&member, &names(), "ENDER_DRAGON", Some("LEGENDARY")).unwrap());
     }
 
     #[test]
@@ -378,5 +581,22 @@ mod tests {
             measured("networth", 4.1e9, 5e9).shown,
             "networth 4.1B of 5B"
         );
+    }
+
+    #[test]
+    fn dungeon_floors_and_kuudra_tiers_are_checked() {
+        assert_eq!(dungeon_floor(Some(" m7 ")).unwrap(), "M7");
+        assert!(dungeon_floor(Some("M8")).is_err());
+        assert!(dungeon_floor(Some("F0")).is_err());
+        assert!(dungeon_floor(None).is_err());
+        assert_eq!(kuudra_tier(Some("Infernal")).unwrap(), "infernal");
+        assert!(kuudra_tier(Some("ultimate")).is_err());
+    }
+
+    #[test]
+    fn counts_are_whole_numbers_from_one() {
+        assert!(whole_count(60.0, "skill level").is_ok());
+        assert!(whole_count(0.0, "completions").is_err());
+        assert!(whole_count(1.5, "completions").is_err());
     }
 }

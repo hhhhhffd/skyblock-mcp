@@ -14,7 +14,7 @@ use crate::{
 };
 
 /// Lowest first, as Hypixel orders pet rarities.
-const RARITIES: [&str; 6] = ["COMMON", "UNCOMMON", "RARE", "EPIC", "LEGENDARY", "MYTHIC"];
+pub const RARITIES: [&str; 6] = ["COMMON", "UNCOMMON", "RARE", "EPIC", "LEGENDARY", "MYTHIC"];
 const TIER_BOOST: &str = "PET_ITEM_TIER_BOOST";
 const DEFAULT_MAX_LEVEL: usize = 100;
 const LIST_LIMIT: usize = 20;

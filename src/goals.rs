@@ -23,7 +23,19 @@ pub enum Track {
     /// Highest magical power of the accessory bag, reached at `target`.
     MagicalPower { target: f64 },
     /// Owned: stored in any container or held as a pet. `id` is the SkyBlock id, `name` its name.
-    Item { id: String, name: String },
+    /// A pet also needs `rarity` (e.g. LEGENDARY): a pet of another rarity does not count.
+    Item {
+        id: String,
+        name: String,
+        #[serde(default)]
+        rarity: Option<String>,
+    },
+    /// Skill level (e.g. COMBAT), reached at `target` levels.
+    Skill { name: String, target: f64 },
+    /// Completions of a Kuudra tier (basic, hot, burning, fiery, infernal), at least `target`.
+    Kuudra { tier: String, target: f64 },
+    /// Completions of a dungeon floor: F1 to F7 (Catacombs) or M1 to M7 (Master Mode).
+    Dungeon { floor: String, target: f64 },
 }
 
 impl Track {
@@ -34,6 +46,9 @@ impl Track {
             Track::Networth { .. } => "networth",
             Track::MagicalPower { .. } => "magical_power",
             Track::Item { .. } => "item",
+            Track::Skill { .. } => "skill",
+            Track::Kuudra { .. } => "kuudra",
+            Track::Dungeon { .. } => "dungeon",
         }
     }
 }
