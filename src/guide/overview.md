@@ -1,7 +1,7 @@
 # Tools
 Profile (take `player`, `profile`, `force`):
 - overview: summary, profile list and whether a booster cookie is active. Start here.
-- skills [section: mining|farming|fishing]
+- skills [section: mining|foraging|farming|fishing]
 - gear [section: armor|equipment|weapons|wardrobe; or query, quality, floor; query #ref for one item]
 - accessories [section: owned|missing|duplicates]
 - pets

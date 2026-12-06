@@ -18,6 +18,10 @@ const MEDALS: [&str; 5] = ["diamond", "platinum", "gold", "silver", "bronze"];
 const HOTM_TOKENS: [usize; 10] = [1, 2, 2, 2, 2, 2, 3, 2, 2, 2];
 /// Tokens granted by Core of the Mountain levels 1..=10 (SkyCrypt constants/mining.go).
 const POTM_TOKENS: [usize; 10] = [1, 0, 0, 0, 1, 0, 1, 0, 0, 2];
+/// Tokens of the Forest granted by Heart of the Forest levels 1..=8.
+const HOTF_TOKENS: [usize; 8] = [1, 2, 2, 2, 2, 2, 2, 2];
+/// Tokens granted by Center of the Forest levels 1..=5.
+const COTF_TOKENS: [usize; 5] = [1, 0, 0, 0, 1];
 
 pub struct Skill {
     /// Hypixel skill name without the `SKILL_` prefix, e.g. `FARMING`.
@@ -33,6 +37,7 @@ pub struct Skill {
 enum Section {
     All,
     Mining,
+    Foraging,
     Farming,
     Fishing,
 }
@@ -42,10 +47,11 @@ pub async fn run(app: &App, args: &SectionArgs) -> Result<String> {
     let section = match wanted.as_deref() {
         None => Section::All,
         Some("mining") => Section::Mining,
+        Some("foraging") => Section::Foraging,
         Some("farming") => Section::Farming,
         Some("fishing") => Section::Fishing,
         Some(other) => bail!(
-            "unknown skills section '{other}', valid: mining, farming, fishing (omit for all skills)"
+            "unknown skills section '{other}', valid: mining, foraging, farming, fishing (omit for all skills)"
         ),
     };
     match section {
@@ -90,7 +96,14 @@ pub async fn run(app: &App, args: &SectionArgs) -> Result<String> {
         Section::Mining => {
             let leveling = app.neu.constants("leveling.json").await?;
             lines.push(describe_named(&skills, "MINING"));
-            lines.extend(mining(member, &leveling)?);
+            let layout = app.neu.constants("hotmlayout.json").await?;
+            lines.extend(mining(member, &leveling, &layout["hotm"]["perks"])?);
+        }
+        Section::Foraging => {
+            let leveling = app.neu.constants("leveling.json").await?;
+            let layout = app.neu.constants("hotflayout.json").await?;
+            lines.push(describe_named(&skills, "FORAGING"));
+            lines.extend(foraging(member, &leveling, &layout["hotf"]["perks"])?);
         }
         Section::Farming => {
             let garden = app.hypixel.garden(profile.id(), args.force).await?;
@@ -243,7 +256,7 @@ pub fn describe(skill: &Skill) -> String {
     )
 }
 
-fn mining(member: &Value, leveling: &Value) -> Result<Vec<String>> {
+fn mining(member: &Value, leveling: &Value, perks: &Value) -> Result<Vec<String>> {
     let tree = &member["skill_tree"];
     let Some(xp) = tree["experience"]["mining"].as_f64() else {
         return Ok(vec!["Heart of the Mountain: no data".to_string()]);
@@ -278,7 +291,7 @@ fn mining(member: &Value, leveling: &Value) -> Result<Vec<String>> {
         powder("gemstone"),
         powder("glacite")
     ));
-    let nodes = upgraded_nodes(&tree["nodes"]["mining"]);
+    let nodes = upgraded_nodes(&tree["nodes"][tree_key(tree, "mining")], perks);
     lines.push(if nodes.is_empty() {
         "Tree: no upgrades".to_string()
     } else {
@@ -299,9 +312,17 @@ fn mining(member: &Value, leveling: &Value) -> Result<Vec<String>> {
     Ok(lines)
 }
 
-/// `Name level` for every unlocked node of the Heart of the Mountain tree, highest level first.
-/// Keys starting with `toggle_` are on/off switches, not upgrades.
-fn upgraded_nodes(nodes: &Value) -> Vec<String> {
+/// Node key of the selected loadout: `mining` for slot 1, `mining_2` for slot 2 and so on.
+fn tree_key(tree: &Value, skill: &str) -> String {
+    match tree["selected_skill_tree_slot"][skill].as_u64() {
+        Some(slot) if slot > 1 => format!("{skill}_{slot}"),
+        _ => skill.to_string(),
+    }
+}
+
+/// `Name level/max` for every upgraded node of a skill tree, highest level first. `perks` is the
+/// NEU layout (`name`, `maxLevel` per node id). Keys starting with `toggle_` are on/off switches.
+fn upgraded_nodes(nodes: &Value, perks: &Value) -> Vec<String> {
     let mut upgraded: Vec<(&String, u64)> = nodes
         .as_object()
         .into_iter()
@@ -312,8 +333,73 @@ fn upgraded_nodes(nodes: &Value) -> Vec<String> {
     upgraded.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
     upgraded
         .into_iter()
-        .map(|(id, level)| format!("{} {level}", title(id)))
+        .map(|(id, level)| {
+            let perk = &perks[id.as_str()];
+            let name = perk["name"]
+                .as_str()
+                .map_or_else(|| title(id), str::to_string);
+            match perk["maxLevel"].as_u64() {
+                Some(max) => format!("{name} {level}/{max}"),
+                None => format!("{name} {level}"),
+            }
+        })
         .collect()
+}
+
+/// Heart of the Forest: level, tokens, whispers and the upgraded tree of the selected loadout.
+fn foraging(member: &Value, leveling: &Value, perks: &Value) -> Result<Vec<String>> {
+    let tree = &member["skill_tree"];
+    let Some(xp) = tree["experience"]["foraging"].as_f64() else {
+        return Ok(vec!["Heart of the Forest: no data".to_string()]);
+    };
+    let thresholds = cumulative(&leveling["HOTF"]).context("NEU HOTF table is unusable")?;
+    let (hotf, _) = skill_level(xp, &thresholds, thresholds.len());
+    let key = tree_key(tree, "foraging");
+    let nodes = &tree["nodes"][&key];
+    let center = nodes["center_of_the_forest"].as_u64().unwrap_or(0) as usize;
+    let earned = HOTF_TOKENS.iter().take(hotf).sum::<usize>()
+        + COTF_TOKENS.iter().take(center).sum::<usize>();
+    let token_key = key.replacen("foraging", "forest", 1);
+    let spent = tree["tokens_spent"][&token_key].as_u64().unwrap_or(0) as usize;
+
+    let whispers = |kind: &str| {
+        let pool = &member["foraging_core"]["whispers"][kind];
+        let total = amount(&pool["total"]);
+        // Loadouts share one pool; each keeps its own spent counter under its slot number.
+        let spent: f64 = pool
+            .as_object()
+            .into_iter()
+            .flatten()
+            .map(|(_, slot)| amount(&slot["spent"]))
+            .sum();
+        format!(
+            "{} available / {} spent",
+            num((total - spent).max(0.0)),
+            num(spent)
+        )
+    };
+    let mut lines = vec![
+        format!(
+            "Heart of the Forest {hotf} ({} XP), tokens {} available ({spent} spent of {earned} earned)",
+            num(xp),
+            earned.saturating_sub(spent)
+        ),
+        format!(
+            "Whispers: forest {}, desert {}",
+            whispers("forest"),
+            whispers("desert")
+        ),
+    ];
+    if let Some(ability) = tree["selected_ability"]["foraging"].as_str() {
+        lines.push(format!("Axe ability: {}", title(ability)));
+    }
+    let nodes = upgraded_nodes(nodes, perks);
+    lines.push(if nodes.is_empty() {
+        "Tree: no upgrades".to_string()
+    } else {
+        format!("Tree: {}", nodes.join(", "))
+    });
+    Ok(lines)
 }
 
 /// Tokens of the Mountain earned by Heart of the Mountain and Core of the Mountain levels.
@@ -454,12 +540,20 @@ mod tests {
 
     #[test]
     fn lists_upgraded_nodes_without_toggles() {
-        let nodes = json!({"mining_speed": 50, "toggle_quick_forge": true, "quick_forge": 20, "daily_powder": 0});
+        let nodes = json!({"mining_speed": 50, "toggle_quick_forge": true, "quick_forge": 20, "daily_powder": 0, "mole": 70});
+        let perks = json!({"mining_speed": {"name": "Mining Speed", "maxLevel": 50}});
         assert_eq!(
-            upgraded_nodes(&nodes),
-            ["Mining Speed 50", "Quick Forge 20"]
+            upgraded_nodes(&nodes, &perks),
+            ["Mole 70", "Mining Speed 50/50", "Quick Forge 20"]
         );
-        assert!(upgraded_nodes(&Value::Null).is_empty());
+        assert!(upgraded_nodes(&Value::Null, &perks).is_empty());
+    }
+
+    #[test]
+    fn picks_the_selected_loadout_key() {
+        let tree = json!({"selected_skill_tree_slot": {"mining": 3}});
+        assert_eq!(tree_key(&tree, "mining"), "mining_3");
+        assert_eq!(tree_key(&tree, "foraging"), "foraging");
     }
 
     #[test]

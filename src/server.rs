@@ -65,7 +65,7 @@ impl SkyblockServer {
     }
 
     #[tool(
-        description = "Skill levels. section: omit for all skills, or mining (HotM, powder), farming, fishing. query filters only the summary; no limit or offset.",
+        description = "Skill levels. section: omit for all skills, or mining (HotM tree, powder), foraging (HotF tree, whispers), farming, fishing. query filters only the summary; no limit or offset.",
         annotations(read_only_hint = true)
     )]
     async fn skills(&self, Parameters(args): Parameters<SectionArgs>) -> CallToolResult {
