@@ -278,6 +278,12 @@ fn mining(member: &Value, leveling: &Value) -> Result<Vec<String>> {
         powder("gemstone"),
         powder("glacite")
     ));
+    let nodes = upgraded_nodes(&tree["nodes"]["mining"]);
+    lines.push(if nodes.is_empty() {
+        "Tree: no upgrades".to_string()
+    } else {
+        format!("Tree: {}", nodes.join(", "))
+    });
     let found: Vec<String> = core["crystals"]
         .as_object()
         .into_iter()
@@ -291,6 +297,23 @@ fn mining(member: &Value, leveling: &Value) -> Result<Vec<String>> {
         format!("Crystals found: {}", found.join(", "))
     });
     Ok(lines)
+}
+
+/// `Name level` for every unlocked node of the Heart of the Mountain tree, highest level first.
+/// Keys starting with `toggle_` are on/off switches, not upgrades.
+fn upgraded_nodes(nodes: &Value) -> Vec<String> {
+    let mut upgraded: Vec<(&String, u64)> = nodes
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(id, _)| !id.starts_with("toggle_"))
+        .filter_map(|(id, level)| level.as_u64().filter(|l| *l > 0).map(|l| (id, l)))
+        .collect();
+    upgraded.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
+    upgraded
+        .into_iter()
+        .map(|(id, level)| format!("{} {level}", title(id)))
+        .collect()
 }
 
 /// Tokens of the Mountain earned by Heart of the Mountain and Core of the Mountain levels.
@@ -428,6 +451,16 @@ fn amount(value: &Value) -> f64 {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn lists_upgraded_nodes_without_toggles() {
+        let nodes = json!({"mining_speed": 50, "toggle_quick_forge": true, "quick_forge": 20, "daily_powder": 0});
+        assert_eq!(
+            upgraded_nodes(&nodes),
+            ["Mining Speed 50", "Quick Forge 20"]
+        );
+        assert!(upgraded_nodes(&Value::Null).is_empty());
+    }
 
     #[test]
     fn caps_levels_and_averages() {
