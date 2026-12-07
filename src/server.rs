@@ -12,9 +12,9 @@ use rmcp::{
 use crate::{
     App,
     args::{
-        AuctionArgs, BazaarArgs, CalendarArgs, ForumSearchArgs, ForumThreadArgs, GearArgs,
-        GoalArgs, GuideArgs, ListArgs, PlayerArgs, SearchArgs, SectionArgs, SlangArgs, WatchArgs,
-        WikiPageArgs, WikiSearchArgs,
+        AuctionArgs, BazaarArgs, BuffsArgs, CalendarArgs, ForumSearchArgs, ForumThreadArgs,
+        GearArgs, GoalArgs, GuideArgs, ListArgs, PlayerArgs, SearchArgs, SectionArgs, SlangArgs,
+        WatchArgs, WikiPageArgs, WikiSearchArgs,
     },
     format, tools,
 };
@@ -78,6 +78,14 @@ impl SkyblockServer {
     )]
     async fn gear(&self, Parameters(args): Parameters<GearArgs>) -> CallToolResult {
         section_tool!(self, args, tools::gear::run)
+    }
+
+    #[tool(
+        description = "Attributes levelled by syphoned shards: level, shards used, rarity and shard of each. sort: level (default), rarity, name, id or remaining. query filters by attribute or shard name.",
+        annotations(read_only_hint = true)
+    )]
+    async fn buffs(&self, Parameters(args): Parameters<BuffsArgs>) -> CallToolResult {
+        section_tool!(self, args, tools::buffs::run)
     }
 
     #[tool(

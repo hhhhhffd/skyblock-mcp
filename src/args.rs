@@ -39,6 +39,41 @@ pub struct SectionArgs {
     pub force: bool,
 }
 
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BuffsArgs {
+    /// Minecraft name or UUID. Omit for the server owner.
+    pub player: Option<String>,
+    /// Profile cute name (e.g. "Peach"). Omit for the default profile.
+    pub profile: Option<String>,
+    /// Order of the attributes: level (default), rarity, name, id (Attribute Menu order) or remaining (closest to max first).
+    pub sort: Option<String>,
+    /// Case-insensitive filter on attribute or shard names.
+    pub query: Option<String>,
+    /// Maximum list entries, 1 to 50 (default 50).
+    #[serde(default, deserialize_with = "list_limit")]
+    #[schemars(range(min = 1, max = 50))]
+    pub limit: Option<usize>,
+    /// List entries to skip.
+    #[serde(default)]
+    pub offset: usize,
+    /// Bypass the cache and fetch fresh data.
+    #[serde(default)]
+    pub force: bool,
+}
+
+impl BuffsArgs {
+    /// `sort` trimmed and lowercased; `None` when blank.
+    pub fn sort(&self) -> Option<String> {
+        non_blank(&self.sort).map(str::to_lowercase)
+    }
+
+    /// `query` trimmed; `None` when blank.
+    pub fn query(&self) -> Option<&str> {
+        non_blank(&self.query)
+    }
+}
+
 /// Arguments of the tools that have no sections: only the filter and the list window.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]

@@ -1,6 +1,7 @@
 pub mod accessories;
 pub mod auctions;
 pub mod bazaar;
+pub mod buffs;
 pub mod calendar;
 pub mod collections;
 pub mod dungeons;

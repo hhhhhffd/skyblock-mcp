@@ -5,6 +5,7 @@ Profile (take `player`, `profile`, `force`):
 - gear [section: armor|equipment|weapons|wardrobe; or query, quality, floor; query #ref for one item]
 - accessories [section: owned|missing|duplicates]
 - pets
+- buffs: attributes from syphoned shards [sort: level|rarity|name|id|remaining]
 - inventory [section: inventory|enderchest|backpacks|vault|sacks|potions|fishing|quiver|worn|wardrobe|accessories|other]
 - collections [section: farming|mining|combat|foraging|fishing|rift]
 - minions, slayers

@@ -15,6 +15,7 @@
 | `overview`, `skills`, `slayers`, `dungeons` | сводка профиля и прогресс |
 | `gear`, `inventory`, `accessories`, `pets` | предметы (нужен включённый Inventory API) |
 | `collections`, `minions`, `misc` | коллекции, миньоны, эссенция, киллы, Crimson Isle, Rift, bestiary |
+| `buffs` | заюзанные шарды: атрибуты с уровнем и редкостью, `sort`: `level`, `rarity`, `name`, `id`, `remaining` |
 | `networth` | оценка по категориям |
 | `forge`, `calendar` | готовность слотов кузни (с Quick Forge) и дата SkyBlock, мэр и события (время UTC) |
 | `bazaar`, `auctions`, `item` | рынок и справочник предметов |
