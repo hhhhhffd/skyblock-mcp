@@ -272,12 +272,12 @@ fn mining(member: &Value, leveling: &Value, perks: &Value) -> Result<Vec<String>
     let core = &member["mining_core"];
     let powder = |kind: &str| {
         // The API's `powder_<kind>` is everything collected, spent powder included; its
-        // `powder_<kind>_total` is a different, smaller counter.
-        let total = amount(&core[format!("powder_{kind}")]);
-        // Purchases a HotM reset does not refund are counted apart. The API also has a `_2` copy
-        // of the gemstone counter with the same value, so only one of them is subtracted.
-        let spent = amount(&core[format!("powder_spent_{kind}")])
-            + amount(&core[format!("powder_spent_non_refundable_{kind}")]);
+        // `powder_<kind>_total` is a different, smaller counter. Powder spent on what a HotM
+        // reset does not refund is gone for good, so it leaves the total too. The API also has a
+        // `_2` copy of the gemstone counter with the same value: only one is subtracted.
+        let total = amount(&core[format!("powder_{kind}")])
+            - amount(&core[format!("powder_spent_non_refundable_{kind}")]);
+        let spent = amount(&core[format!("powder_spent_{kind}")]);
         balance(&format!("powder_{kind}"), total, spent)
     };
     let mut lines = vec![format!(
@@ -390,7 +390,7 @@ fn foraging(member: &Value, leveling: &Value, perks: &Value) -> Result<Vec<Strin
     Ok(lines)
 }
 
-/// Current amount and all ever collected of a spendable resource.
+/// Current amount and total (current plus spent) of a spendable resource.
 fn balance(name: &str, total: f64, spent: f64) -> String {
     format!(
         "{name}: {}, {name}_total: {}",
@@ -569,7 +569,7 @@ mod tests {
         let expected = format!(
             "powder_gemstone: {}, powder_gemstone_total: {}",
             num(12689.0),
-            num(10448016.0)
+            num(9048016.0)
         );
         assert!(lines.contains(&expected));
     }
