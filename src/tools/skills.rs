@@ -274,7 +274,10 @@ fn mining(member: &Value, leveling: &Value, perks: &Value) -> Result<Vec<String>
         // The API's `powder_<kind>` is everything collected, spent powder included; its
         // `powder_<kind>_total` is a different, smaller counter.
         let total = amount(&core[format!("powder_{kind}")]);
-        let spent = amount(&core[format!("powder_spent_{kind}")]);
+        // Purchases a HotM reset does not refund are counted apart. The API also has a `_2` copy
+        // of the gemstone counter with the same value, so only one of them is subtracted.
+        let spent = amount(&core[format!("powder_spent_{kind}")])
+            + amount(&core[format!("powder_spent_non_refundable_{kind}")]);
         balance(&format!("powder_{kind}"), total, spent)
     };
     let mut lines = vec![format!(
@@ -547,13 +550,26 @@ mod tests {
     fn subtracts_spent_powder_from_the_balance() {
         let member = json!({
             "skill_tree": {"experience": {"mining": 0}},
-            "mining_core": {"powder_mithril": 7830960, "powder_spent_mithril": 7717687},
+            "mining_core": {
+                "powder_mithril": 7830960,
+                "powder_spent_mithril": 7717687,
+                "powder_gemstone": 10448016,
+                "powder_spent_gemstone": 9035327,
+                "powder_spent_non_refundable_gemstone": 1400000,
+                "powder_spent_non_refundable_gemstone_2": 1400000,
+            },
         });
         let lines = mining(&member, &json!({"HOTM": [0]}), &Value::Null).unwrap();
         let expected = format!(
             "powder_mithril: {}, powder_mithril_total: {}",
             num(113273.0),
             num(7830960.0)
+        );
+        assert!(lines.contains(&expected));
+        let expected = format!(
+            "powder_gemstone: {}, powder_gemstone_total: {}",
+            num(12689.0),
+            num(10448016.0)
         );
         assert!(lines.contains(&expected));
     }
