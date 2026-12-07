@@ -271,11 +271,11 @@ fn mining(member: &Value, leveling: &Value, perks: &Value) -> Result<Vec<String>
 
     let core = &member["mining_core"];
     let powder = |kind: &str| {
-        format!(
-            "{} available / {} spent",
-            num(amount(&core[format!("powder_{kind}")])),
-            num(amount(&core[format!("powder_spent_{kind}")]))
-        )
+        // The API's `powder_<kind>` is everything collected, spent powder included; its
+        // `powder_<kind>_total` is a different, smaller counter.
+        let total = amount(&core[format!("powder_{kind}")]);
+        let spent = amount(&core[format!("powder_spent_{kind}")]);
+        balance(&format!("powder_{kind}"), total, spent)
     };
     let mut lines = vec![format!(
         "Heart of the Mountain {hotm} ({} XP), tokens {} available ({spent} spent of {earned} earned)",
@@ -285,12 +285,7 @@ fn mining(member: &Value, leveling: &Value, perks: &Value) -> Result<Vec<String>
     if let Some(ability) = tree["selected_ability"]["mining"].as_str() {
         lines.push(format!("Pickaxe ability: {}", title(ability)));
     }
-    lines.push(format!(
-        "Powder: mithril {}, gemstone {}, glacite {}",
-        powder("mithril"),
-        powder("gemstone"),
-        powder("glacite")
-    ));
+    lines.extend(["mithril", "gemstone", "glacite"].map(powder));
     let nodes = upgraded_nodes(&tree["nodes"][tree_key(tree, "mining")], perks);
     lines.push(if nodes.is_empty() {
         "Tree: no upgrades".to_string()
@@ -372,24 +367,14 @@ fn foraging(member: &Value, leveling: &Value, perks: &Value) -> Result<Vec<Strin
             .flatten()
             .map(|(_, slot)| amount(&slot["spent"]))
             .sum();
-        format!(
-            "{} available / {} spent",
-            num((total - spent).max(0.0)),
-            num(spent)
-        )
+        balance(&format!("whispers_{kind}"), total, spent)
     };
-    let mut lines = vec![
-        format!(
-            "Heart of the Forest {hotf} ({} XP), tokens {} available ({spent} spent of {earned} earned)",
-            num(xp),
-            earned.saturating_sub(spent)
-        ),
-        format!(
-            "Whispers: forest {}, desert {}",
-            whispers("forest"),
-            whispers("desert")
-        ),
-    ];
+    let mut lines = vec![format!(
+        "Heart of the Forest {hotf} ({} XP), tokens {} available ({spent} spent of {earned} earned)",
+        num(xp),
+        earned.saturating_sub(spent)
+    )];
+    lines.extend(["forest", "desert"].map(whispers));
     if let Some(ability) = tree["selected_ability"]["foraging"].as_str() {
         lines.push(format!("Axe ability: {}", title(ability)));
     }
@@ -400,6 +385,15 @@ fn foraging(member: &Value, leveling: &Value, perks: &Value) -> Result<Vec<Strin
         format!("Tree: {}", nodes.join(", "))
     });
     Ok(lines)
+}
+
+/// Current amount and all ever collected of a spendable resource.
+fn balance(name: &str, total: f64, spent: f64) -> String {
+    format!(
+        "{name}: {}, {name}_total: {}",
+        num((total - spent).max(0.0)),
+        num(total)
+    )
 }
 
 /// Tokens of the Mountain earned by Heart of the Mountain and Core of the Mountain levels.
@@ -547,6 +541,21 @@ mod tests {
             ["Mole 70", "Mining Speed 50/50", "Quick Forge 20"]
         );
         assert!(upgraded_nodes(&Value::Null, &perks).is_empty());
+    }
+
+    #[test]
+    fn subtracts_spent_powder_from_the_balance() {
+        let member = json!({
+            "skill_tree": {"experience": {"mining": 0}},
+            "mining_core": {"powder_mithril": 7830960, "powder_spent_mithril": 7717687},
+        });
+        let lines = mining(&member, &json!({"HOTM": [0]}), &Value::Null).unwrap();
+        let expected = format!(
+            "powder_mithril: {}, powder_mithril_total: {}",
+            num(113273.0),
+            num(7830960.0)
+        );
+        assert!(lines.contains(&expected));
     }
 
     #[test]

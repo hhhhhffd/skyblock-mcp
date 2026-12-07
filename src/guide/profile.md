@@ -9,5 +9,5 @@
 - `overview` tells whether a booster cookie is active; the API does not say when it ends.
 - `buffs` marks each consumable [API], [by hand] or [unknown]. A screenshot of the in-game Consumables tasks
   shows which are finished (full XP = maximum eaten); save those with `set`.
-- Powder shows the raw API fields: available and spent.
+- Powder and whispers: `powder_mithril` (and the like) is what the player has now, `…_total` is all ever collected, spent included.
 - Networth is an estimate from third-party price data.
