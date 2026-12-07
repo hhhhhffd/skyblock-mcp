@@ -46,10 +46,14 @@ pub struct BuffsArgs {
     pub player: Option<String>,
     /// Profile cute name (e.g. "Peach"). Omit for the default profile.
     pub profile: Option<String>,
-    /// Order of the attributes: level (default), rarity, name, id (Attribute Menu order) or remaining (closest to max first).
+    /// consumables, perks or shards. Omit for the summary.
+    pub section: Option<String>,
+    /// Order of section shards: level (default), rarity, name, id (Attribute Menu order) or remaining (closest to max first).
     pub sort: Option<String>,
-    /// Case-insensitive filter on attribute or shard names.
+    /// Case-insensitive filter on names, within a section.
     pub query: Option<String>,
+    /// Records consumables the API does not report: item name -> total consumed so far, e.g. {"festering maggot": 5, "bee saliva": 2}. 0 means none.
+    pub set: Option<std::collections::BTreeMap<String, u32>>,
     /// Maximum list entries, 1 to 50 (default 50).
     #[serde(default, deserialize_with = "list_limit")]
     #[schemars(range(min = 1, max = 50))]
@@ -63,6 +67,11 @@ pub struct BuffsArgs {
 }
 
 impl BuffsArgs {
+    /// `section` trimmed and lowercased; `None` when blank.
+    pub fn section(&self) -> Option<String> {
+        non_blank(&self.section).map(str::to_lowercase)
+    }
+
     /// `sort` trimmed and lowercased; `None` when blank.
     pub fn sort(&self) -> Option<String> {
         non_blank(&self.sort).map(str::to_lowercase)

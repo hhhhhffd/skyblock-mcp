@@ -81,8 +81,7 @@ impl SkyblockServer {
     }
 
     #[tool(
-        description = "Attributes levelled by syphoned shards: level, shards used, rarity and shard of each. sort: level (default), rarity, name, id or remaining. query filters by attribute or shard name.",
-        annotations(read_only_hint = true)
+        description = "Permanent buffs. section: omit for the summary; consumables (items eaten for good: Reaper Pepper, Festering Maggot, Dwarven O's and so on, each with count, maximum and effect); perks (essence shop, Jacob's, community upgrades); shards (attributes levelled by syphoned shards; sort: level, rarity, name, id or remaining). The API does not report every consumable: save the unknown ones the player tells you or shows with set, a map of item name to total consumed."
     )]
     async fn buffs(&self, Parameters(args): Parameters<BuffsArgs>) -> CallToolResult {
         section_tool!(self, args, tools::buffs::run)

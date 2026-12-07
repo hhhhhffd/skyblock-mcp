@@ -15,7 +15,7 @@
 | `overview`, `skills`, `slayers`, `dungeons` | сводка профиля и прогресс |
 | `gear`, `inventory`, `accessories`, `pets` | предметы (нужен включённый Inventory API) |
 | `collections`, `minions`, `misc` | коллекции, миньоны, эссенция, киллы, Crimson Isle, Rift, bestiary |
-| `buffs` | заюзанные шарды: атрибуты с уровнем и редкостью, `sort`: `level`, `rarity`, `name`, `id`, `remaining` |
+| `buffs` | постоянные бафы: съедаемые предметы, перки, заюзанные шарды; то, чего нет в API, записывается вручную |
 | `networth` | оценка по категориям |
 | `forge`, `calendar` | готовность слотов кузни (с Quick Forge) и дата SkyBlock, мэр и события (время UTC) |
 | `bazaar`, `auctions`, `item` | рынок и справочник предметов |
@@ -50,6 +50,16 @@
 - `track: item` с `item` — предмет или питомец, которым владеет профиль: в любом хранилище, на броне или питомец. Имена понимает так же, как `item`, и сленг (`edrag`).
 
 Отслеживаемые цели проверяются при `list` и при изменении: достигнутая отмечается `[x]` навсегда, даже если значение потом упадёт. Проверяется профиль владельца сервера. Если данных нет (например, нетворс без `skyblock-networth`), у цели написано, почему прогресс неизвестен, остальные цели показываются.
+
+## Постоянные бафы (`buffs`)
+
+Без `section` — сводка. Разделы:
+
+- `consumables` — 25 предметов, дающих баф навсегда (Reaper Pepper, Festering Maggot, Dwarven O's и т. д.): сколько съедено, максимум и эффект одного. Пометка `[API]` — из профиля, `[by hand]` — записано вручную, `[unknown]` — неизвестно.
+- `perks` — перки магазинов эссенции, перки Jacob и community upgrades.
+- `shards` — атрибуты из заюзанных шардов; `sort`: `level` (по умолчанию), `rarity`, `name`, `id` (порядок меню атрибутов), `remaining` (ближе всего к максимуму).
+
+API отдаёт только Metaphysical Serum, Reaper Pepper, McGrubber's Burger, Wriggling Larva, Refined Bottle of Jyrre, Refined Dark Cacao Truffle, Teleporter Pill и оба toolkit. Остальное записывается через `set`, например `{"set": {"festering maggot": 5, "bee saliva": 2}}` — это общее число съеденного, не прибавка. Записи хранятся в `DATA_DIR/consumed.json` отдельно для каждого игрока и профиля.
 
 ## Наблюдения (`watch`)
 

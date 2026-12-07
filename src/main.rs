@@ -1,6 +1,7 @@
 mod args;
 mod cache;
 mod config;
+mod consumed;
 mod discord;
 mod format;
 mod goals;
@@ -34,6 +35,7 @@ pub struct App {
     pub forum: tools::forum::Forum,
     pub watches: Arc<watch::Watches>,
     pub goals: goals::Goals,
+    pub consumed: consumed::Consumed,
 }
 
 /// glibc gives busy threads separate memory arenas and rarely returns them: with the auction
@@ -80,6 +82,8 @@ async fn serve() -> Result<()> {
             watch::Watches::load(config.data_dir.clone()).context("cannot load watches")?,
         ),
         goals: goals::Goals::load(config.data_dir.clone()).context("cannot load goals")?,
+        consumed: consumed::Consumed::load(config.data_dir.clone())
+            .context("cannot load consumed items")?,
         http,
         config,
     });

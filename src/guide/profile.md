@@ -7,5 +7,7 @@
 - To find an item anywhere: `inventory` with only `query`. For its upgrades: `gear` with only `query`; `inventory` shows `#ref` for a single item, and `gear` with that `#ref` shows it in full, with its slot.
 - Backpacks are numbered as in game (from 1); `inventory` section "backpack 3" shows one.
 - `overview` tells whether a booster cookie is active; the API does not say when it ends.
+- `buffs` marks each consumable [API], [by hand] or [unknown]. A screenshot of the in-game Consumables tasks
+  shows which are finished (full XP = maximum eaten); save those with `set`.
 - Powder shows the raw API fields: available and spent.
 - Networth is an estimate from third-party price data.
