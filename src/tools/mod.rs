@@ -14,6 +14,7 @@ pub mod inventory;
 pub mod item;
 pub mod minions;
 pub mod misc;
+pub mod museum;
 pub mod networth;
 pub mod overview;
 pub mod pets;

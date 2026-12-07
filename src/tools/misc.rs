@@ -1,4 +1,4 @@
-//! Essence, kills and deaths, Crimson Isle, rift and bestiary of the selected member.
+//! Essence, kills and deaths, Crimson Isle, rift, bestiary and museum of the selected member.
 
 use anyhow::{Result, bail};
 use serde_json::{Map, Value};
@@ -8,9 +8,10 @@ use crate::{
     args::{SectionArgs, limit},
     format::{finish, matches, num, paged, title},
     profile::Profile,
+    tools::museum,
 };
 
-const SECTIONS: [&str; 5] = ["essence", "kills", "crimson", "rift", "bestiary"];
+const SECTIONS: [&str; 6] = ["essence", "kills", "crimson", "rift", "bestiary", "museum"];
 const LIST_LIMIT: usize = 10;
 const TIMECHARMS: usize = 8;
 
@@ -22,6 +23,21 @@ pub async fn run(app: &App, args: &SectionArgs) -> Result<String> {
         args.force,
     )
     .await?;
+    // The museum is a separate request, unlike the other sections.
+    if args.section().as_deref() == Some("museum") {
+        let data = app.hypixel.museum(profile.id(), args.force).await?;
+        let table = app.neu.constants("museum.json").await?;
+        let mut lines = vec![profile.header()];
+        museum::render(
+            &mut lines,
+            &data["members"][profile.player.uuid.as_str()],
+            &table,
+            args.query(),
+            limit(args.limit, 50),
+            args.offset,
+        );
+        return Ok(finish(lines));
+    }
     render(&profile.header(), profile.member(), args)
 }
 

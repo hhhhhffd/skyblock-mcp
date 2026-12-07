@@ -160,7 +160,7 @@ impl SkyblockServer {
     }
 
     #[tool(
-        description = "Other data. section: essence, kills, crimson, rift, bestiary; omit for the list. query, limit and offset work with essence, kills and bestiary only.",
+        description = "Other data. section: essence, kills, crimson, rift, bestiary, museum (donated items and milestone); omit for the list. query, limit and offset work with essence, kills, bestiary and museum only.",
         annotations(read_only_hint = true)
     )]
     async fn misc(&self, Parameters(args): Parameters<SectionArgs>) -> CallToolResult {

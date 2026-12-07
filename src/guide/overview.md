@@ -11,7 +11,7 @@ Profile (take `player`, `profile`, `force`):
 - collections [section: farming|mining|combat|foraging|fishing|rift]
 - minions, slayers
 - dungeons [section: floors|master]
-- misc [section: essence|kills|crimson|rift|bestiary]
+- misc [section: essence|kills|crimson|rift|bestiary|museum]
 - networth [section: category name]
 - forge: each forge slot with its ready time (UTC) or READY
 Calendar (no profile; `limit`): SkyBlock date, mayor, and upcoming events in UTC.
