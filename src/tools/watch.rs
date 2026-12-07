@@ -108,11 +108,11 @@ async fn create(app: &Arc<App>, args: &WatchArgs, now: i64) -> Result<String> {
     if matches!(
         app.config.webhook,
         Webhook::Sse {
-            events_secret: None
+            webhook_secret: None
         }
     ) {
         bail!(
-            "watch create needs the server to deliver events: EVENTS_SECRET_PATH (the SSE \
+            "watch create needs the server to deliver events: WEBHOOK_SECRET_PATH (the SSE \
              webhook) or WEBHOOK_MODE=discord must be set"
         );
     }

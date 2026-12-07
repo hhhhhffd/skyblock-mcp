@@ -958,7 +958,7 @@ pub struct Replay {
     pub after: Option<u64>,
 }
 
-/// `GET /<EVENTS_SECRET_PATH>/webhook`. Replays the retained events after `Last-Event-ID` (or
+/// `GET /<WEBHOOK_SECRET_PATH>/webhook`. Replays the retained events after `Last-Event-ID` (or
 /// `after`, or all of them), then streams new ones until shutdown.
 pub fn webhook(watches: Arc<Watches>, headers: &HeaderMap, replay: Replay) -> Response {
     let after = match headers.get("last-event-id") {

@@ -85,12 +85,12 @@ API отдаёт только Metaphysical Serum, Reaper Pepper, McGrubber's Bur
 
 Куда идут события, выбирает `WEBHOOK_MODE`:
 
-- `secret` (по умолчанию, пусто или не задано): SSE на `GET /<EVENTS_SECRET_PATH>/webhook`. Без `EVENTS_SECRET_PATH` наблюдения не создаются.
+- `secret` (по умолчанию, пусто или не задано): SSE на `GET /<WEBHOOK_SECRET_PATH>/webhook`. Без `WEBHOOK_SECRET_PATH` наблюдения не создаются.
   Каждое событие — это `id: N` и `data: {"id","time","watch_id","kind","text"}`; раз в 25 секунд приходит
   комментарий keep-alive.
 - `discord`: каждое новое событие отправляется POST-ом в Discord-вебхук из `WEBHOOK_DISCORD_URL` (https) одним
   сообщением `[kind] text`, по порядку. Упоминания отключены, имена предметов и игроков никого не пингуют.
-  `EVENTS_SECRET_PATH` в этом режиме не нужен и не используется, SSE-маршрута нет. Ошибки сети, 5xx и 429
+  `WEBHOOK_SECRET_PATH` в этом режиме не нужен и не используется, SSE-маршрута нет. Ошибки сети, 5xx и 429
   (с учётом `retry_after`) повторяются, не задерживая проверки; другой 4xx отбрасывает сообщение с записью в лог.
   При включении режима старые события не отправляются, только новые; позиция сохраняется в `DATA_DIR/watch_state.json`
   и переживает перезапуск. URL вебхука — секрет: он не попадает ни в логи, ни в ошибки.
@@ -98,8 +98,8 @@ API отдаёт только Metaphysical Serum, Reaper Pepper, McGrubber's Bur
 Хранятся последние 200 событий. Наблюдения и события сохраняются вместе в `DATA_DIR/watch_state.json`.
 
 ```sh
-curl -N http://127.0.0.1:8787/<EVENTS_SECRET_PATH>/webhook                    # все сохранённые и новые
-curl -N -H 'Last-Event-ID: 12' http://127.0.0.1:8787/<EVENTS_SECRET_PATH>/webhook   # после события 12, затем новые
+curl -N http://127.0.0.1:8787/<WEBHOOK_SECRET_PATH>/webhook                    # все сохранённые и новые
+curl -N -H 'Last-Event-ID: 12' http://127.0.0.1:8787/<WEBHOOK_SECRET_PATH>/webhook   # после события 12, затем новые
 ```
 
 Сбой сети не меняет состояние наблюдения: оно не срабатывает и не сбрасывается, проверка повторится в следующем цикле.

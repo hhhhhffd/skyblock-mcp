@@ -23,9 +23,9 @@ pub struct Config {
 
 /// `WEBHOOK_MODE`: where watch events go.
 pub enum Webhook {
-    /// Served as SSE on `/<events_secret>/webhook`. Without `events_secret` watches cannot be
+    /// Served as SSE on `/<webhook_secret>/webhook`. Without `webhook_secret` watches cannot be
     /// created, since their events would have nowhere to go.
-    Sse { events_secret: Option<String> },
+    Sse { webhook_secret: Option<String> },
     /// POSTed to a Discord webhook. The URL is a secret and is never logged.
     Discord(Url),
 }
@@ -35,13 +35,13 @@ impl Config {
         let secret = checked_secret("MCP_SECRET_PATH", required("MCP_SECRET_PATH")?)?;
         let webhook = match optional("WEBHOOK_MODE").as_deref().map(str::trim) {
             None | Some("secret") => {
-                let events_secret = optional("EVENTS_SECRET_PATH")
-                    .map(|value| checked_secret("EVENTS_SECRET_PATH", value))
+                let webhook_secret = optional("WEBHOOK_SECRET_PATH")
+                    .map(|value| checked_secret("WEBHOOK_SECRET_PATH", value))
                     .transpose()?;
-                if events_secret.as_deref() == Some(secret.as_str()) {
-                    bail!("EVENTS_SECRET_PATH must differ from MCP_SECRET_PATH");
+                if webhook_secret.as_deref() == Some(secret.as_str()) {
+                    bail!("WEBHOOK_SECRET_PATH must differ from MCP_SECRET_PATH");
                 }
-                Webhook::Sse { events_secret }
+                Webhook::Sse { webhook_secret }
             }
             Some("discord") => {
                 Webhook::Discord(parse_discord_url(&required("WEBHOOK_DISCORD_URL")?)?)

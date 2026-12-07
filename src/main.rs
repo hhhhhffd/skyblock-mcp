@@ -118,12 +118,12 @@ async fn serve() -> Result<()> {
     let stats_url = format!("https://sky.shiiyu.moe/stats/{}", app.config.ign);
     let mut router = Router::new().nest_service(&format!("/{}/mcp", app.config.secret), mcp);
     if let Webhook::Sse {
-        events_secret: Some(events_secret),
+        webhook_secret: Some(webhook_secret),
     } = &app.config.webhook
     {
         let watches_app = app.clone();
         router = router.route(
-            &format!("/{events_secret}/webhook"),
+            &format!("/{webhook_secret}/webhook"),
             get(move |headers: HeaderMap, query: Query<watch::Replay>| {
                 let watches = watches_app.watches.clone();
                 async move { watch::webhook(watches, &headers, query.0) }
