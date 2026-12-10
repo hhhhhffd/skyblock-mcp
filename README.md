@@ -167,7 +167,6 @@ scripts/call.sh bazaar '{"query":"enchanted diamond"}'
 - Список недостающих аксессуаров приблизительный.
 - Вики — `hypixelskyblock.minecraft.wiki`; официальная `wiki.hypixel.net` не отдаёт API серверам.
 - Форум читается гостем со страниц сайта (API нет): при смене вёрстки тулы форума сломаются первыми.
-- Ключ Hypixel: текст заявки в [HYPIXEL_APPLICATION.md](HYPIXEL_APPLICATION.md).
 
 ## Источники
 
